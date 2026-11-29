@@ -321,7 +321,7 @@ workflow_methods = [
 # construction (no Shopify HTTP call, only Bin/mapping/watermark reads plus
 # an enqueue) - see that function's own docstring.
 #
-# Daily: the Shopify inventory full reconciliation (#107 decision 2) -
+# Nightly (cron 7 2 * * *): the Shopify inventory full reconciliation (#107 decision 2) -
 # integrations/shopify/inventory_sync.py's reconcile_all_accounts(). Same
 # no-Shopify-HTTP-call guarantee; recovers anything the sweep's watermark
 # could miss.
@@ -339,7 +339,7 @@ scheduler_events = {
 	# Each is still once an hour. :05/:15/:25/:35 are odd minutes, so none lands on the
 	# every-2-minute inventory sweep tick either. #525: the Noon order poll left this
 	# group (now about every 25 minutes, at :01, :27 and :53, registered below from
-	# NOON_ORDER_POLL_CRON); the Noon 7-day order re-list is the 23:59 nightly catch-up.
+	# NOON_ORDER_POLL_CRON); the Noon 7-day order re-list is the 03:13 nightly catch-up.
 	"cron": {
 		"5 * * * *": [
 			"marketplace_integrations.integrations.shopify.webhooks.retry_errored_webhook_deliveries",
@@ -354,12 +354,30 @@ scheduler_events = {
 		"35 * * * *": [
 			"marketplace_integrations.services.sales_order_sync_debounce.sweep_stuck_sales_order_reconciliations",
 		],
-		"59 23 * * *": [
+		# Nightly jobs run at 02:07-04:43 site time, not at 00:00 where Frappe's own Hourly and Daily jobs
+		# start (prod hit "(1040) Too many connections" there, #367). Their minutes are odd and not
+		# multiples of 5, so they also dodge the Frappe/ERPNext cron ticks (:05/:10/:15/:30) and our
+		# own */2 and */10 sweep ticks. Cron times use the site's System Settings time zone.
+		# Shopify inventory full reconciliation (#107 decision 2).
+		"7 2 * * *": [
+			"marketplace_integrations.integrations.shopify.inventory_sync.reconcile_all_accounts",
+		],
+		# #153 (experimental): scan of existing shipment AWBs against Noon's ListReturnReferences - see
+		# integrations/noon/returns.py's module docstring for the unverified awb_nr assumption this relies on.
+		"23 2 * * *": [
+			"marketplace_integrations.integrations.noon.returns.scan_awbs_all_accounts",
+		],
+		"41 2 * * *": [
+			"marketplace_integrations.marketplace_integrations.doctype.marketplace_sync_log.marketplace_sync_log.clear_old_logs",
+		],
+		# Nightly catch-up (#354) and carrier reconciliation.
+		"13 3 * * *": [
 			"marketplace_integrations.services.marketplace_order_reconciliation.enqueue_nightly_order_reconciliation",
 			"marketplace_integrations.services.carrier_shipments.reconcile_open_notes",
 		],
-		# #501: read-only lifecycle reconciliation, after the Shopify and carrier jobs above have stored their data.
-		"30 1 * * *": [
+		# #501: read-only lifecycle reconciliation, 90 minutes after the 03:13 Shopify and carrier jobs
+		# (longer than their 3600 s job timeouts), so it sees the data they store.
+		"43 4 * * *": [
 			"marketplace_integrations.services.order_lifecycle_reconciliation.enqueue_nightly",
 		],
 		SHOPIFY_INVENTORY_SWEEP_CRON: [
@@ -373,16 +391,9 @@ scheduler_events = {
 			"marketplace_integrations.integrations.bosta.auto_invoice.invoice_delivered_notes",
 		],
 	},
-	"daily": [
-		"marketplace_integrations.integrations.shopify.inventory_sync.reconcile_all_accounts",
-		# Shopify order reconciliation is NOT here: the 23:59 cron job
-		# (enqueue_nightly_order_reconciliation) runs it per account on the long queue (#478).
-		"marketplace_integrations.marketplace_integrations.doctype.marketplace_sync_log.marketplace_sync_log.clear_old_logs",
-		# #153 (experimental): daily scan of existing shipment AWBs against
-		# Noon's ListReturnReferences - see integrations/noon/returns.py's
-		# module docstring for the unverified awb_nr assumption this relies on.
-		"marketplace_integrations.integrations.noon.returns.scan_awbs_all_accounts",
-	],
+	# No "daily" key: every nightly job is a cron entry above (02:07-04:43), so none starts at
+	# 00:00 with Frappe's own daily jobs. Shopify order reconciliation is part of the 03:13
+	# enqueue_nightly_order_reconciliation job (per account, long queue, #478).
 }
 
 # Noon changed-stock sweep (integrations/noon/sweep.py::sweep_changed_bins). Appended
@@ -397,7 +408,7 @@ scheduler_events["cron"].setdefault(NOON_INVENTORY_SWEEP_CRON, []).append(
 	"marketplace_integrations.integrations.noon.sweep.sweep_changed_bins"
 )
 # #525: Noon order reconciliation about every 25 minutes (:01, :27, :53; 2-hour window). The
-# 7-day re-list is the existing 23:59 enqueue_nightly_order_reconciliation catch-up above.
+# 7-day re-list is the existing 03:13 enqueue_nightly_order_reconciliation catch-up above.
 scheduler_events["cron"].setdefault(NOON_ORDER_POLL_CRON, []).append(
 	"marketplace_integrations.integrations.noon.orders.poll_all_accounts"
 )

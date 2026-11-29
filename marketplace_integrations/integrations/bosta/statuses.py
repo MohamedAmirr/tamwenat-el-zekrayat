@@ -571,7 +571,7 @@ def refresh_note(delivery_note, held=None):
 
 
 def reconcile_open_notes():
-	"""Nightly (``59 23 * * *``): queue the one reconciliation job (deduplicated)."""
+	"""Nightly (``13 3 * * *``): queue the one reconciliation job (deduplicated)."""
 	frappe.enqueue(
 		"marketplace_integrations.integrations.bosta.statuses.run_reconcile",
 		queue="long",
