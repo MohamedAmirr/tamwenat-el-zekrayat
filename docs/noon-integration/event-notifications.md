@@ -192,7 +192,7 @@ Accepted `FBPI::ORDER_SYNC`:
   The refresh logs an `Error` row with trigger source "Noon Webhook" and falls back
   once to the account import (the import never calls back into a refresh, so there is
   no loop; bounded per delivery). That import re-lists only the last 7 days, so for an
-  older order only the `Error` row is written. The poll (about every 25 minutes, 2-hour window) and the 23:59 catch-up's 7-day re-list remain the safety net. A Desk "Refresh from Noon" (source
+  older order only the `Error` row is written. The poll (about every 25 minutes, 2-hour window) and the 03:13 catch-up's 7-day re-list remain the safety net. A Desk "Refresh from Noon" (source
   "Manual") that gets a 404 still fails visibly. 401 re-authentication is not
   handled here.
 

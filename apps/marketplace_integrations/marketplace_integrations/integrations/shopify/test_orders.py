@@ -1118,8 +1118,47 @@ class IntegrationTestOrderImportLockWaitRetry(IntegrationTestCase):
 		cron = frappe.get_hooks("scheduler_events").get("cron", {})
 		self.assertIn(
 			"marketplace_integrations.services.marketplace_order_reconciliation.enqueue_nightly_order_reconciliation",
-			cron.get("59 23 * * *", []),
+			cron.get("13 3 * * *", []),
 		)
+
+	def test_nightly_jobs_are_off_midnight_odd_minutes_and_lifecycle_runs_last(self):
+		from marketplace_integrations.integrations.noon.constants import NOON_ORDER_POLL_CRON
+
+		events = frappe.get_hooks("scheduler_events")
+		daily = events.get("daily", [])
+		expected = {
+			"7 2 * * *": "marketplace_integrations.integrations.shopify.inventory_sync.reconcile_all_accounts",
+			"23 2 * * *": "marketplace_integrations.integrations.noon.returns.scan_awbs_all_accounts",
+			"41 2 * * *": "marketplace_integrations.marketplace_integrations.doctype.marketplace_sync_log.marketplace_sync_log.clear_old_logs",
+			"13 3 * * *": "marketplace_integrations.services.carrier_shipments.reconcile_open_notes",
+			"43 4 * * *": "marketplace_integrations.services.order_lifecycle_reconciliation.enqueue_nightly",
+		}
+		poll_minutes = {int(m) for m in NOON_ORDER_POLL_CRON.split()[0].split(",")}
+		minute_of_day = {}
+		for cron, path in expected.items():
+			self.assertIn(path, events["cron"][cron])
+			self.assertTrue(callable(frappe.get_attr(path)))
+			minute, hour = (int(part) for part in cron.split()[:2])
+			minute_of_day[path] = hour * 60 + minute
+			# Odd, not a multiple of 5 (Frappe/ERPNext tick on :05/:10/:15/:30), not a Noon poll minute.
+			self.assertEqual(minute % 2, 1, cron)
+			self.assertNotEqual(minute % 5, 0, cron)
+			self.assertNotIn(minute, poll_minutes, cron)
+		# Shopify order reconciliation is part of the 03:13 coordinator, never a daily entry.
+		for path in (
+			*expected.values(),
+			"marketplace_integrations.integrations.shopify.orders.reconcile_all_accounts_orders",
+		):
+			self.assertNotIn(path, daily)
+		# No app cron starts at 00:00.
+		for cron, paths in events["cron"].items():
+			if any(path.startswith("marketplace_integrations.") for path in paths):
+				self.assertNotEqual(cron.split()[:2], ["0", "0"], cron)
+		# #501: the lifecycle check starts at least 60 minutes after every other nightly job.
+		lifecycle = expected["43 4 * * *"]
+		for path, minutes in minute_of_day.items():
+			if path != lifecycle:
+				self.assertGreaterEqual(minute_of_day[lifecycle], minutes + 60, path)
 
 	def test_account_loop_does_not_swallow_a_job_timeout(self):
 		account = SimpleNamespace(name="x", connection="y")
@@ -1137,9 +1176,3 @@ class IntegrationTestOrderImportLockWaitRetry(IntegrationTestCase):
 		):
 			with self.assertRaises(BaseTimeoutException):
 				orders.reconcile_all_accounts_orders()
-
-	def test_order_reconcile_is_not_registered_daily(self):
-		daily = frappe.get_hooks("scheduler_events").get("daily", [])
-		self.assertNotIn(
-			"marketplace_integrations.integrations.shopify.orders.reconcile_all_accounts_orders", daily
-		)

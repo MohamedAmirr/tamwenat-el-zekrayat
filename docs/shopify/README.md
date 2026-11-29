@@ -221,7 +221,7 @@ Sources (not re-read for this change): shopify.dev `orderEditBegin`, `orderEditS
 
 ## Known limits
 
-- **Unlinked-order recovery (#354).** A new Shopify order whose webhook never arrives, or whose first Sales Order sync fails transiently, is retried only by the nightly 23:59 catch-up (once per night per order, see "Order cancellation and nightly catch-up"), a new webhook for it, or the "Send to ERPNext" button. The hourly sweeps still do not schedule it. The nightly catch-up has no age or date cutoff yet (open decision): every unlinked, non-`Cancelled` order of the account is scheduled again each night. Needs Attention lists such orders as Sync Error with Retry. The reconciliation sweeps only look at orders that already have a linked Sales Order.
+- **Unlinked-order recovery (#354).** A new Shopify order whose webhook never arrives, or whose first Sales Order sync fails transiently, is retried only by the nightly 03:13 catch-up (once per night per order, see "Order cancellation and nightly catch-up"), a new webhook for it, or the "Send to ERPNext" button. The hourly sweeps still do not schedule it. The nightly catch-up has no age or date cutoff yet (open decision): every unlinked, non-`Cancelled` order of the account is scheduled again each night. Needs Attention lists such orders as Sync Error with Retry. The reconciliation sweeps only look at orders that already have a linked Sales Order.
 - **HTTP 429/5xx are not retried.** `ShopifyClient.execute()` retries a GraphQL `THROTTLED` response (HTTP 200 with `errors[]`, bounded by `MAX_THROTTLE_ATTEMPTS`) but any non-2xx response other than a single 401 token refresh raises immediately ("Shopify GraphQL request failed"), including HTTP 429 and 5xx. Hardening gap, not changed. Webhook deliveries are covered by the hourly errored-delivery sweep; inventory chunks are re-covered by the next sweep tick.
 - **Unused webhook headers.** `X-Shopify-Event-Id` and `X-Shopify-Triggered-At` are sent by Shopify but not used; deduplication is by `X-Shopify-Webhook-Id` only, and ordering by the order's `updatedAt` from the refetch.
 
@@ -277,7 +277,7 @@ Sales Order reconciliation path.
 
 Shopify order reconciliation runs once a night per account (#478): a nightly
 coordinator queues one deduplicated long job (3600 s) per enabled
-Shopify or Noon account at `23:59` site time. There is no separate `daily`
+Shopify or Noon account at `03:13` site time. There is no separate `daily`
 scheduler entry for it any more (it used to overlap this job on the default
 queue with a 300 s timeout). The nightly Shopify job reconciles
 linked-order changes, schedules the first sync of every order it inserts
