@@ -2157,7 +2157,7 @@ class IntegrationTestNoonPoll(IntegrationTestCase):
 		return datetime.strptime(after, fmt), datetime.strptime(before, fmt)
 
 	def test_poll_lists_a_two_hour_window_and_a_run_without_a_window_lists_seven_days(self):
-		# The 23:59 catch-up and the manual import pass no window.
+		# The 03:13 catch-up and the manual import pass no window.
 		after, before = self._listed_window(window_hours=2)
 		self.assertEqual(before - after, timedelta(hours=2))
 

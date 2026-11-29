@@ -23,7 +23,7 @@ STOCK_504_BACKOFF_SECONDS = (2, 5, 10)
 # (docs/noon-integration/noon_api_full.md, #145's facts table).
 ORDERS_PAGE_SIZE = 50
 
-# #145 decision 18: the nightly 23:59 catch-up (services/marketplace_order_reconciliation.py::
+# #145 decision 18: the nightly 03:13 catch-up (services/marketplace_order_reconciliation.py::
 # enqueue_nightly_order_reconciliation, which is the daily 7-day re-list) and a manual or
 # webhook-queued import list the last 7 days of orders (not just since the previous run)
 # because ListFbpiOrders only filters on order creation time, so it would otherwise never
@@ -35,7 +35,7 @@ ORDER_IMPORT_LOOKBACK_DAYS = 7
 # so the poll runs at :01, :27 and :53 (gaps of 26, 26 and 8 minutes). All three are odd and
 # none is a multiple of 5, so none shares a tick with the */2 sweep, the */10 or the
 # on-the-5 jobs (5, 15, 30, 35, 59, Frappe's own); minute 0 is avoided (#367). The poll
-# lists only the last 2 hours, wide enough to cover a missed run; the 23:59 catch-up above
+# lists only the last 2 hours, wide enough to cover a missed run; the 03:13 catch-up above
 # does the 7-day re-list.
 NOON_ORDER_POLL_CRON = "1,27,53 * * * *"
 ORDER_POLL_WINDOW_HOURS = 2

@@ -415,7 +415,7 @@ class IntegrationTestBostaStatuses(BostaFixtureMixin, IntegrationTestCase):
 	def test_the_nightly_entry_is_registered_and_the_half_hour_poll_is_gone(self):
 		hooks = frappe.get_hooks("scheduler_events")
 		self.assertIn(
-			"marketplace_integrations.services.carrier_shipments.reconcile_open_notes", hooks["cron"]["59 23 * * *"]
+			"marketplace_integrations.services.carrier_shipments.reconcile_open_notes", hooks["cron"]["13 3 * * *"]
 		)
 		for jobs in hooks["cron"].values():
 			self.assertNotIn("marketplace_integrations.integrations.bosta.statuses.poll_incomplete_shipments", jobs)

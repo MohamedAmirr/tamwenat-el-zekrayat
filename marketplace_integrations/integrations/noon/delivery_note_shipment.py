@@ -1572,7 +1572,7 @@ def enqueue_note_refreshes(marketplace_order_name):
 
 
 def reconcile():
-	"""The contract's ``reconcile`` (called by ``carrier_shipments.reconcile_open_notes``, 23:59): queue the one
+	"""The contract's ``reconcile`` (called by ``carrier_shipments.reconcile_open_notes``, 03:13): queue the one
 	long job ``run_reconcile`` (``job_id`` "noon-reconcile", deduplicated)."""
 	frappe.enqueue(
 		"marketplace_integrations.integrations.noon.delivery_note_shipment.run_reconcile",

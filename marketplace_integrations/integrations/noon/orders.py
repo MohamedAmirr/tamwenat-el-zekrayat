@@ -4,7 +4,7 @@
 """Noon FBPI order polling and persistence (#145).
 
 Triggered by the scheduled poll (about every 25 minutes, 2-hour window, #525), the nightly
-23:59 catch-up (7-day window), a manual Desk action, and the
+03:13 catch-up (7-day window), a manual Desk action, and the
 ``FBPI::ORDER_SYNC`` webhook (``api/noon_webhooks.py``, #163, #400), which queues
 this same deduplicated import, or - when the event's ``order_nr`` names an order
 already imported - the per-order refresh (``enqueue_order_refresh()`` below).
@@ -951,7 +951,7 @@ def poll_all_accounts():
 	The job lists only the last ``ORDER_POLL_WINDOW_HOURS`` (2) hours, an
 	overlapping window that also covers a missed run - Noon's guidance for
 	reconciling a delayed ``FBPI::ORDER_SYNC`` webhook. The 7-day lookback re-list
-	(for later status changes on already-seen orders, decision 18) is the nightly 23:59
+	(for later status changes on already-seen orders, decision 18) is the nightly 03:13
 	catch-up (``enqueue_nightly_order_reconciliation()``), which runs this same import
 	without a window.
 
