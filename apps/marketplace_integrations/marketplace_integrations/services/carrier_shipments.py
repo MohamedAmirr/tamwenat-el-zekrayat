@@ -1366,7 +1366,7 @@ def _check_native_delete_not_blocked(doc):
 
 
 def reconcile_open_notes():
-	"""Nightly (``59 23 * * *``, ``hooks.py``): each carrier reconciles its own open notes. One carrier's
+	"""Nightly (``13 3 * * *``, ``hooks.py``): each carrier reconciles its own open notes. One carrier's
 	failure does not stop the others."""
 	for adapter in CARRIERS.values():
 		try:

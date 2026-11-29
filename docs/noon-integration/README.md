@@ -47,11 +47,11 @@ queued or running poll never drops a webhook or manual 7-day import (which keep
 `marketplace-noon-order-import-<account>`), and a second poll is still deduped. Overlapping
 jobs on one account are safe: `import_order` takes the `FOR UPDATE` lock on the order's
 identity key first, and `upsert_marketplace_order` falls back on the unique
-`order_identity_key` when two workers insert the same new order. The daily 7-day re-list is the existing 23:59
+`order_identity_key` when two workers insert the same new order. The daily 7-day re-list is the existing 03:13
 `enqueue_nightly_order_reconciliation` catch-up (`services/marketplace_order_reconciliation.py`),
 so later status changes on already-seen orders are still caught. An order whose import
 failed more than about 2 hours ago is not retried by the poll; it is retried by the
-23:59 catch-up or by the manual "Import Noon Orders" action. `list_orders` retries a 429 page
+03:13 catch-up or by the manual "Import Noon Orders" action. `list_orders` retries a 429 page
 3 times (2, 4, 8 s, `Retry-After` ignored); `NoonClient.request()` never retries.
 
 ## Noon shipment from the Delivery Note (#415)
@@ -111,7 +111,7 @@ The Delivery Note of a Noon Sales Order is the shipment. The Noon adapter
   note resolves to Cancelled when every unit shows cancelled (no cancel call). **Automatic native cancel (decided 2026-11-01):** when `refresh` (Refresh button, `FBPI::ORDER_SYNC` job or nightly reconcile) finds every unit of a Created, submitted note cancelled at Noon (or resolves Cancellation Unknown to Cancelled), it writes Integration Status Cancelled (clearing its own "Noon shows this shipment as cancelled" text) and calls the neutral `carrier_shipments.cancel_after_carrier_cancelled`: the system cancels the note natively with no Noon call, once (since 2026-11-08 it first cancels the submitted Sales Invoice(s) that bill only this note, e.g. the one a user server script creates on submit, in the same transaction; an invoice with a Payment Entry, Journal Entry or Sales Return against it, a POS or not fully unpaid one, or one that also bills other notes, blocks everything; a return note's standalone credit note is cancelled too, but a credit note issued against another invoice (return_against, outstanding 0 while the total is negative) is refused as "not fully unpaid" because cancelling it would change the original invoice's balance; each cancelled invoice gets a comment on the invoice and is named in the success notification, which goes to the note's submitter and enabled Stock Managers (no Accounts role is notified; a timeline comment notifies nobody): details in `docs/bosta-integration/README.md`, Cancel). Any other linked submitted document or an error leaves the note submitted with the reason in Last Integration Error (Needs Attention "Carrier Exception"). Either result sends one Notification Log, linked to the note, to the submitter and every enabled Stock Manager (details in `docs/bosta-integration/README.md`, Cancel). A draft note is not changed (the Noon error text stays). Noon has no `after_submit` hook (the label job is Bosta's).
 - **Triggers.** The `FBPI::ORDER_SYNC` webhook path (`orders.refresh_order`) queues one deduplicated
   `noon-refresh|<note>` job per submitted Noon note (drafts ignored). The nightly `noon-reconcile` long job
-  (23:59, from `carrier_shipments.reconcile_open_notes`) commits per note and survives one note's failure:
+  (03:13, from `carrier_shipments.reconcile_open_notes`) commits per note and survives one note's failure:
   Creating (stale) / Creation Unknown = lookup only (`check`, never creates); Cancellation Unknown and Created
   = refresh (a Created note is read until its stage is Delivered, Noon shows it Cancelled, or it is 60 days old; Noon's
   Shipped no longer stops it, #541); a draft with a shipment number whose shipment Noon has = the error "draft holds a Noon

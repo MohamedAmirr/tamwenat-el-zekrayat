@@ -112,7 +112,7 @@ arrives while that account's import job is already queued/running does not
 queue a second job (the existing per-account job_id dedup collapses it) -
 the receiver still returns 200 and logs success, but that specific order
 isn't actually re-imported until the already-running job (or, in the worst
-case, the next 25-minute poll) picks it up, up to 26 minutes later (the longest gap between polls) (or the 23:59 catch-up for an order older than 2 hours). See
+case, the next 25-minute poll) picks it up, up to 26 minutes later (the longest gap between polls) (or the 03:13 catch-up for an order older than 2 hours). See
 `docs/noon-integration/event-notifications.md`'s "Accepted dedup gap" for
 the full explanation - this is accepted behavior, not a bug. Likewise, the
 import only looks back 7 days, so a webhook for an older order changes nothing;
@@ -562,9 +562,10 @@ Three triggers:
   as is; everything else is escaped in the client. The Noon Return form's
   Record Inspection dialog offers the same three choices, and Create Sales
   Return reappears (after a cancelled draft) for every outcome.
-- **Daily AWB scan (experimental)**: a `hooks.py` `scheduler_events["daily"]`
-  entry (`integrations.noon.returns.scan_awbs_all_accounts`) scans AWBs from
-  existing `Marketplace Order Shipment AWB` child rows and calls
+- **Daily AWB scan (experimental)**: a `hooks.py` `scheduler_events["cron"]`
+  entry (`23 2 * * *`, `integrations.noon.returns.scan_awbs_all_accounts`) scans AWBs from
+  the live Noon Delivery Notes (`lr_no` of notes in Created, Cancellation Pending or
+  Cancellation Unknown, via `delivery_note_shipment.recent_awbs_of_orders`) and calls
   `ListReturnReferences` per AWB, per enabled Noon account. This is built on
   an **unverified assumption** that a response reference of type `awb_nr`
   means the outbound shipment AWB this app itself generated — see item 2
@@ -589,9 +590,11 @@ back, and retried once as an update (review finding #2). Every
 (`sync_type = "Return Lookup"`, `trigger_source` = `"Manual"` for a barcode
 lookup or `"Scheduled Reconciliation"` for the daily AWB scan).
 
-The daily AWB scan is bounded to AWBs from shipments that are not
-`Cancelled`/`Discarded` and were modified within the last 30 days (review
-finding #3) — it no longer re-scans every AWB an account has ever had. A
+The daily AWB scan is bounded to the `lr_no` of the account's Noon Delivery
+Notes that are not cancelled (`docstatus < 2`), are in Created,
+Cancellation Pending or Cancellation Unknown status, and were modified within
+the last `AWB_SCAN_LOOKBACK_DAYS` (30) days (review finding #3) — it no
+longer re-scans every AWB an account has ever had. A
 failure on one AWB (a lookup failure or an `upsert_return_item()` failure)
 is logged and skipped, not fatal to the rest of that account's scan.
 
