@@ -1540,9 +1540,9 @@ Product Bundle {0}: component Item {1} needs a positive quantity.,حزمة ال�
 Marketplace Order {0} has no Sales Order yet.,طلب السوق {0} ليس له أمر بيع بعد.
 Sales Order {0} is not submitted.,أمر البيع {0} غير معتمد.
 Some handed-over units could not be added to the draft Delivery Note. Fix the product mapping or add them to a Delivery Note by hand.,تعذّرت إضافة بعض الوحدات المسلّمة إلى مسودة مذكرة التسليم. أصلح ربط المنتج أو أضفها إلى مذكرة تسليم يدويًا.
-"Items, quantities and rates of a Noon order cannot be changed in ERPNext because Noon has no order update. Use Mark as Out of Stock on an item row of the Sales Order, or cancel the Delivery Note, which stops at Awaiting Return until a Noon User or System Manager enters the returned quantities in Confirm Returned, and then amend it.",لا يمكن تغيير أصناف وكميات وأسعار طلب Noon في ERPNext لأن Noon لا تدعم تحديث الطلب. استخدم «وضع علامة نفاد من المخزون» على صف صنف في أمر البيع، أو ألغِ مذكرة التسليم (تتوقف عند «بانتظار الإرجاع» حتى يدخل مستخدم Noon أو مدير النظام الكميات المرتجعة في «تأكيد الإرجاع») ثم عدّلها.
+"Items, quantities and rates of a Noon order cannot be changed in ERPNext because Noon has no order update. Use Mark as Out of Stock on an item row of the Sales Order, or cancel the Delivery Note, which stops at Awaiting Return until a Noon User or System Manager confirms the goods are back with Confirm Returned, and then amend it.",لا يمكن تغيير أصناف وكميات وأسعار طلب Noon في ERPNext لأن Noon لا تدعم تحديث الطلب. استخدم «وضع علامة نفاد من المخزون» على صف صنف في أمر البيع، أو ألغِ مذكرة التسليم (تتوقف عند «بانتظار الإرجاع» حتى يؤكد مستخدم Noon أو مدير النظام عودة البضاعة من خلال «تأكيد الإرجاع») ثم عدّلها.
 Noon order items are locked,أصناف طلب Noon مقفلة
-"Items and quantities of a Noon order cannot be changed here. Use Mark as Out of Stock on an item row of this Sales Order, or cancel the Delivery Note, which stops at Awaiting Return until a Noon User or System Manager enters the returned quantities in Confirm Returned, and then amend it.",لا يمكن تغيير أصناف وكميات طلب Noon هنا. استخدم «وضع علامة نفاد من المخزون» على صف صنف في أمر البيع هذا، أو ألغِ مذكرة التسليم (تتوقف عند «بانتظار الإرجاع» حتى يدخل مستخدم Noon أو مدير النظام الكميات المرتجعة في «تأكيد الإرجاع») ثم عدّلها.
+"Items and quantities of a Noon order cannot be changed here. Use Mark as Out of Stock on an item row of this Sales Order, or cancel the Delivery Note, which stops at Awaiting Return until a Noon User or System Manager confirms the goods are back with Confirm Returned, and then amend it.",لا يمكن تغيير أصناف وكميات طلب Noon هنا. استخدم «وضع علامة نفاد من المخزون» على صف صنف في أمر البيع هذا، أو ألغِ مذكرة التسليم (تتوقف عند «بانتظار الإرجاع» حتى يؤكد مستخدم Noon أو مدير النظام عودة البضاعة من خلال «تأكيد الإرجاع») ثم عدّلها.
 Delivery Note,مذكرة التسليم
 AWB,بوليصة الشحن
 Bosta shipments cannot be created for {0} orders: {0} fulfils its own orders.,لا يمكن إنشاء شحنات Bosta لطلبات {0}: {0} تتولى تنفيذ طلباتها بنفسها.
@@ -2249,14 +2249,8 @@ The Noon shipment of Delivery Note {0} was cancelled. Stock stays out until you 
 The Noon shipment was cancelled. Use Confirm Returned when the goods are back.,أُلغيت شحنة Noon. استخدم «تأكيد الإرجاع» عند عودة البضاعة.
 This Delivery Note is not waiting for its goods to come back from Noon.,مذكرة التسليم هذه لا تنتظر عودة بضاعتها من Noon.
 The returned quantities do not match the lines of this Delivery Note.,الكميات المرتجعة لا تطابق بنود مذكرة التسليم هذه.
-Returned quantity of {0} is not a number.,الكمية المرتجعة للصنف {0} ليست رقمًا.
-Returned quantity of {0} must be between 0 and the shipped quantity ({1}).,يجب أن تكون الكمية المرتجعة للصنف {0} بين 0 والكمية المشحونة ({1}).
-"Some units did not come back. Tick Create Material Issue for broken/missing units, or enter the full shipped quantity.",لم تعد بعض الوحدات. فعّل «إنشاء صرف مواد للوحدات التالفة/المفقودة»، أو أدخل الكمية المشحونة كاملة.
-Item {0} has serial or batch numbers: write off its missing units by hand with a Stock Entry.,للصنف {0} أرقام تسلسلية أو دفعات: اشطب وحداته المفقودة يدويًا بقيد مخزون.
-Company {0} needs a Stock Adjustment Account and a Default Cost Center to write off units.,تحتاج الشركة {0} إلى حساب تسوية المخزون ومركز تكلفة افتراضي لشطب الوحدات.
-Units of Delivery Note {0} that did not come back after Noon cancelled the shipment.,وحدات من مذكرة التسليم {0} لم تعد بعد أن ألغت Noon الشحنة.
-Units that did not come back were written off with Stock Entry {0}.,شُطبت الوحدات التي لم تعد بقيد المخزون {0}.
-The Delivery Note was not cancelled and nothing was written off: {0},لم تُلغَ مذكرة التسليم ولم يُشطب شيء: {0}
+Returned quantity of {0} must equal the shipped quantity ({1}).,يجب أن تساوي الكمية المرتجعة للصنف {0} الكمية المشحونة ({1}).
+The Delivery Note was not cancelled: {0},لم تُلغَ مذكرة التسليم: {0}
 Only a Noon User or System Manager can confirm returned goods.,يمكن لمستخدم Noon أو مدير النظام فقط تأكيد إرجاع البضاعة.
 Delivery Note {0} is not a Noon shipment.,مذكرة التسليم {0} ليست شحنة Noon.
 The Noon shipment was cancelled. The stock stays out until a Noon User confirms the goods are back (Confirm Returned).,أُلغيت شحنة Noon. يبقى المخزون خارج المستودع حتى يؤكد مستخدم Noon عودة البضاعة (تأكيد الإرجاع).
@@ -2264,7 +2258,6 @@ Confirming the return...,جارٍ تأكيد الإرجاع...
 Returned goods confirmed. The Delivery Note was cancelled.,تم تأكيد إرجاع البضاعة. أُلغيت مذكرة التسليم.
 Shipped Qty,الكمية المشحونة
 Returned Qty,الكمية المرتجعة
-Create Material Issue for broken/missing units,إنشاء صرف مواد للوحدات التالفة/المفقودة
 The return could not be confirmed.,تعذّر تأكيد الإرجاع.
 The lines could not be read.,تعذّرت قراءة البنود.
 Reading the lines...,جارٍ قراءة البنود...

@@ -267,13 +267,9 @@ class IntegrationTestNoonDeliveryNoteShipment(IntegrationTestNoonFulfillmentBase
 	def _bin_qty(item, warehouse):
 		return frappe.db.get_value("Bin", {"item_code": item, "warehouse": warehouse}, "actual_qty") or 0
 
-	def _lines(self, note, returned=None):
-		"""The dialog's lines for ``note`` with ``returned`` ([qty per line]) or every unit back."""
-		lines = noon.get_return_lines(note)
-		return [
-			{"name": line["name"], "returned_qty": line["shipped_qty"] if returned is None else returned[index]}
-			for index, line in enumerate(lines)
-		]
+	def _lines(self, note):
+		"""The dialog's lines for ``note``: every unit back."""
+		return [{"name": line["name"], "returned_qty": line["shipped_qty"]} for line in noon.get_return_lines(note)]
 
 	def test_confirm_returned_with_everything_back_cancels_the_note_and_puts_the_stock_back(self):
 		_fx, note, item, warehouse = self._held_note(qty=3, stock=10)
@@ -281,8 +277,7 @@ class IntegrationTestNoonDeliveryNoteShipment(IntegrationTestNoonFulfillmentBase
 		lines = noon.get_return_lines(note)
 		self.assertEqual([(row["item_code"], row["shipped_qty"]) for row in lines], [(item, 3)])
 		with patch("frappe.enqueue") as enqueue:
-			result = noon.confirm_returned(note, self._lines(note), 0)
-		self.assertEqual(result, {"stock_entry": None})
+			noon.confirm_returned(note, self._lines(note))
 		self.assertEqual(frappe.db.get_value("Delivery Note", note, "docstatus"), 2)
 		self.assertEqual(self._bin_qty(item, warehouse), 10)
 		# the Sales Order cancel is queued once, always as the system
@@ -291,7 +286,7 @@ class IntegrationTestNoonDeliveryNoteShipment(IntegrationTestNoonFulfillmentBase
 		self.assertEqual(jobs[0].kwargs["requested_by"], "Administrator")
 		# a second confirm is refused and nothing else changes
 		with self.assertRaises(frappe.ValidationError):
-			noon.confirm_returned(note, self._lines(note), 0)
+			noon.confirm_returned(note, self._lines(note))
 
 	def test_confirm_returned_after_our_own_cancel_does_not_queue_the_sales_order_cancel(self):
 		# #552: only a cancel Noon started may cancel the order; a person's Cancel (or the cascade) never does.
@@ -305,83 +300,34 @@ class IntegrationTestNoonDeliveryNoteShipment(IntegrationTestNoonFulfillmentBase
 		)
 		frappe.db.commit()
 		with patch("frappe.enqueue") as enqueue:
-			noon.confirm_returned(note, self._lines(note), 0)
+			noon.confirm_returned(note, self._lines(note))
 		self.assertEqual(frappe.db.get_value("Delivery Note", note, "docstatus"), 2)
 		self.assertEqual([c for c in enqueue.call_args_list if "run_noon_order_cancel" in str(c)], [])
-
-	def test_confirm_returned_with_a_write_off_posts_one_material_issue_on_the_company_accounts(self):
-		fx, note, item, warehouse = self._held_note(qty=3, stock=10)
-		company = fx.sales_order.company
-		accounts = frappe.db.get_value("Company", company, ["stock_adjustment_account", "cost_center"], as_dict=True)
-		if not accounts.stock_adjustment_account or not accounts.cost_center:
-			self.skipTest("The test Company has no Stock Adjustment Account or default cost center.")
-		with patch("frappe.enqueue"):
-			result = noon.confirm_returned(note, self._lines(note, returned=[1]), 1)
-		self.assertTrue(result["stock_entry"])
-		self.assertEqual(frappe.db.get_value("Delivery Note", note, "docstatus"), 2)
-		entry = frappe.get_doc("Stock Entry", result["stock_entry"])
-		self.assertEqual((entry.docstatus, entry.purpose), (1, "Material Issue"))
-		self.assertIn(note, entry.remarks)
-		self.assertEqual(len(entry.items), 1)
-		row = entry.items[0]
-		self.assertEqual((row.item_code, row.s_warehouse, row.qty), (item, warehouse, 2))
-		self.assertEqual(row.expense_account, accounts.stock_adjustment_account)
-		self.assertEqual(row.cost_center, accounts.cost_center)
-		# 10 received, 3 delivered then back, 2 written off
-		self.assertEqual(self._bin_qty(item, warehouse), 8)
-		comments = frappe.get_all(
-			"Comment", filters={"reference_doctype": "Delivery Note", "reference_name": note, "comment_type": "Comment"}, pluck="content"
-		)
-		self.assertTrue(any(result["stock_entry"] in text for text in comments))
 
 	def test_confirm_returned_refuses_bad_quantities_and_changes_nothing(self):
 		_fx, note, item, warehouse = self._held_note(qty=3, stock=10)
 		line = noon.get_return_lines(note)[0]["name"]
 		cases = [
-			([{"name": line, "returned_qty": -1}], 1),  # below 0
-			([{"name": line, "returned_qty": 4}], 1),  # above shipped
-			([{"name": line, "returned_qty": 2}], 0),  # a shortfall without the write-off
-			([{"name": line, "returned_qty": None}], 1),  # a blank is not zero
-			([{"name": "no-such-row", "returned_qty": 3}], 0),  # a line the note does not have
-			([], 0),  # a missing line
-			([{"name": line, "returned_qty": "nan"}], 1),  # not finite
-			([{"name": line, "returned_qty": float("inf")}], 1),
-			({"name": line, "returned_qty": 3}, 0),  # not a list
-			("not json", 0),
+			[{"name": line, "returned_qty": -1}],
+			[{"name": line, "returned_qty": 4}],  # above shipped
+			[{"name": line, "returned_qty": 2}],  # below shipped: restock only
+			[{"name": line, "returned_qty": None}],
+			[{"name": "no-such-row", "returned_qty": 3}],  # a line the note does not have
+			[],  # a missing line
+			[{"name": line, "returned_qty": "nan"}],
+			[{"name": line, "returned_qty": float("inf")}],
+			{"name": line, "returned_qty": 3},  # not a list
+			"not json",
 		]
-		for lines, write_off in cases:
-			with self.subTest(lines=lines, write_off=write_off):
+		for lines in cases:
+			with self.subTest(lines=lines):
 				with self.assertRaises(frappe.ValidationError):
-					noon.confirm_returned(note, lines, write_off)
+					noon.confirm_returned(note, lines)
 				self.assertEqual(frappe.db.get_value("Delivery Note", note, "docstatus"), 1)
 				self.assertTrue(noon.is_held(self._note(note)))
 				self.assertEqual(self._bin_qty(item, warehouse), 7)
 
-	def test_confirm_returned_refuses_a_write_off_of_a_serial_or_batch_line_and_a_company_without_accounts(self):
-		serial = frappe._dict(name="r1", item_code="I", qty=3, precision=3, serial_batch=True)
-		plain = frappe._dict(name="r1", item_code="I", qty=3, precision=3, serial_batch=False)
-		doc = frappe._dict(company="Some Company")
-		with patch.object(noon, "_stock_lines", return_value=[serial]):
-			with self.assertRaises(frappe.ValidationError):
-				noon._check_returned(doc, [{"name": "r1", "returned_qty": 1}], True)
-		no_accounts = frappe._dict(stock_adjustment_account=None, cost_center="CC")
-		with patch.object(noon, "_stock_lines", return_value=[plain]), patch.object(frappe.db, "get_value", return_value=no_accounts):
-			with self.assertRaises(frappe.ValidationError):
-				noon._check_returned(doc, [{"name": "r1", "returned_qty": 1}], True)
-
-	def test_a_failed_material_issue_rolls_the_note_cancel_back_and_the_note_stays_held(self):
-		_fx, note, item, warehouse = self._held_note(qty=3, stock=10)
-		with patch.object(noon, "_write_off", side_effect=frappe.ValidationError("<b>no account</b>")):
-			with self.assertRaises(frappe.ValidationError) as caught:
-				noon.confirm_returned(note, self._lines(note, returned=[1]), 1)
-		self.assertIn("no account", str(caught.exception))
-		self.assertNotIn("<b>", str(caught.exception))  # the reason is escaped
-		self.assertEqual(frappe.db.get_value("Delivery Note", note, "docstatus"), 1)
-		self.assertTrue(noon.is_held(self._note(note)))
-		self.assertEqual(self._bin_qty(item, warehouse), 7)
-		self.assertEqual(frappe.get_all("Stock Entry", filters={"remarks": ["like", f"%{note}%"]}), [])
-
-	def test_a_failed_material_issue_also_rolls_back_the_cancel_of_the_unpaid_sales_invoice(self):
+	def test_a_failed_confirm_rolls_back_the_cancel_of_the_unpaid_sales_invoice_and_the_note_stays_held(self):
 		from erpnext.stock.doctype.delivery_note.delivery_note import make_sales_invoice
 
 		_fx, note, item, warehouse = self._held_note(qty=3, stock=10)
@@ -390,25 +336,51 @@ class IntegrationTestNoonDeliveryNoteShipment(IntegrationTestNoonFulfillmentBase
 		invoice.submit()
 		frappe.db.commit()
 		self._invoices.append(invoice.name)
-		with patch.object(noon, "_write_off", side_effect=frappe.ValidationError("boom")):
-			with self.assertRaises(frappe.ValidationError):
-				noon.confirm_returned(note, self._lines(note, returned=[1]), 1)
+		# fails after the invoice cancel, before the note cancel
+		with patch.object(
+			carrier_shipments, "_check_native_cancel_not_blocked", side_effect=frappe.ValidationError("<b>blocked</b>")
+		):
+			with self.assertRaises(frappe.ValidationError) as caught:
+				noon.confirm_returned(note, self._lines(note))
+		self.assertIn("blocked", str(caught.exception))
+		self.assertNotIn("<b>", str(caught.exception))  # the reason is escaped
 		self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "docstatus"), 1)
 		self.assertEqual(frappe.db.get_value("Delivery Note", note, "docstatus"), 1)
 		self.assertTrue(noon.is_held(self._note(note)))
 		self.assertEqual(self._bin_qty(item, warehouse), 7)
 		# and a good confirm cancels the unpaid invoice with the note
 		with patch("frappe.enqueue"):
-			noon.confirm_returned(note, self._lines(note), 0)
+			noon.confirm_returned(note, self._lines(note))
 		self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "docstatus"), 2)
 		self.assertEqual(frappe.db.get_value("Delivery Note", note, "docstatus"), 2)
 
+	def test_a_failure_inside_the_note_cancel_after_the_stock_reversal_rolls_everything_back(self):
+		from erpnext.stock.doctype.delivery_note.delivery_note import make_sales_invoice
+
+		_fx, note, item, warehouse = self._held_note(qty=3, stock=10)
+		invoice = make_sales_invoice(note)
+		invoice.insert()
+		invoice.submit()
+		frappe.db.commit()
+		self._invoices.append(invoice.name)
+		seen = []
+
+		def fail(doc, method=None):
+			# a doc_events on_cancel handler runs after ERPNext's own on_cancel reversed the stock ledger
+			seen.append(self._bin_qty(item, warehouse))
+			raise frappe.ValidationError("hook failed")
+
+		with patch("marketplace_integrations.services.order_cancel_cascade.queue_noon_order_cancel", new=fail):
+			with self.assertRaises(frappe.ValidationError) as caught:
+				noon.confirm_returned(note, self._lines(note))
+		self.assertEqual(seen, [10])  # the reversal had posted when the failure hit
+		self.assertIn("hook failed", str(caught.exception))
+		self.assertEqual(frappe.db.get_value("Delivery Note", note, "docstatus"), 1)
+		self.assertTrue(noon.is_held(self._note(note)))
+		self.assertEqual(self._bin_qty(item, warehouse), 7)
+		self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "docstatus"), 1)
+
 	def test_confirm_returned_on_a_product_bundle_note_works_on_its_packed_items(self):
-		accounts = frappe.db.get_value(
-			"Company", frappe.defaults.get_global_default("company"), ["stock_adjustment_account", "cost_center"], as_dict=True
-		)
-		if not accounts.stock_adjustment_account or not accounts.cost_center:
-			self.skipTest("The test Company has no Stock Adjustment Account or default cost center.")
 		from erpnext.stock.doctype.stock_entry.stock_entry_utils import make_stock_entry
 
 		fx = self._order([("SKU-A", 2)], ["SKU-A", "SKU-A"])
@@ -448,13 +420,11 @@ class IntegrationTestNoonDeliveryNoteShipment(IntegrationTestNoonFulfillmentBase
 		self.assertEqual([(row["item_code"], row["shipped_qty"]) for row in lines], [(part.name, 4)])
 		self.assertEqual(self._bin_qty(part.name, warehouse), 16)
 		with patch("frappe.enqueue"):
-			result = noon.confirm_returned(note.name, self._lines(note.name, returned=[3]), 1)
-		entry = frappe.get_doc("Stock Entry", result["stock_entry"])
-		self.assertEqual([(row.item_code, row.qty, row.conversion_factor) for row in entry.items], [(part.name, 1, 1)])
+			noon.confirm_returned(note.name, self._lines(note.name))
 		self.assertEqual(frappe.db.get_value("Delivery Note", note.name, "docstatus"), 2)
-		self.assertEqual(self._bin_qty(part.name, warehouse), 19)
+		self.assertEqual(self._bin_qty(part.name, warehouse), 20)
 
-	def test_a_noon_user_with_only_read_confirms_returned_through_the_endpoint_with_and_without_a_write_off(self):
+	def test_a_noon_user_with_only_read_confirms_returned_through_the_endpoint(self):
 		from marketplace_integrations.api import noon_fulfillment
 		from marketplace_integrations.tests.utils import make_role_user
 
@@ -462,19 +432,13 @@ class IntegrationTestNoonDeliveryNoteShipment(IntegrationTestNoonFulfillmentBase
 		frappe.get_doc("User", reader).add_roles("Noon User")
 		frappe.clear_cache(user=reader)
 		_fx, full, item, warehouse = self._held_note(qty=3, stock=10)
-		_fx2, partial, item2, warehouse2 = self._held_note(qty=3, stock=10, sku="SKU-B")
 		with self.set_user(reader), patch("frappe.enqueue"):
 			self.assertFalse(frappe.has_permission("Delivery Note", "write", doc=full))
 			rows = noon_fulfillment.get_return_lines(full)
 			self.assertEqual(rows[0]["shipped_qty"], 3)
-			result = noon_fulfillment.confirm_returned(full, frappe.as_json(self._lines(full)), 0)
-			self.assertEqual(result, {"stock_entry": None})
-			result = noon_fulfillment.confirm_returned(partial, frappe.as_json(self._lines(partial, returned=[1])), 1)
-		self.assertTrue(result["stock_entry"])
+			noon_fulfillment.confirm_returned(full, frappe.as_json(self._lines(full)))
 		self.assertEqual(frappe.db.get_value("Delivery Note", full, "docstatus"), 2)
-		self.assertEqual(frappe.db.get_value("Delivery Note", partial, "docstatus"), 2)
 		self.assertEqual(self._bin_qty(item, warehouse), 10)
-		self.assertEqual(self._bin_qty(item2, warehouse2), 8)
 
 	def test_the_sales_order_cancel_refuses_a_held_note_up_front_and_cancels_nothing_at_noon(self):
 		from marketplace_integrations.services import order_cancel_cascade
@@ -515,13 +479,13 @@ class IntegrationTestNoonDeliveryNoteShipment(IntegrationTestNoonFulfillmentBase
 		note = self._draft_note(fx, lr_no="TYPED-CR")
 		reader, _role = make_role_user(self, "Noon Return Reader", {"Delivery Note": ["read"]})
 		with (
-			patch.object(noon, "confirm_returned", return_value={"stock_entry": None}) as confirm,
+			patch.object(noon, "confirm_returned") as confirm,
 			patch.object(noon, "get_return_lines", return_value=[]) as lines,
 		):
 			with self.set_user(reader):
 				for call in (
 					lambda: noon_fulfillment.get_return_lines(note.name),
-					lambda: noon_fulfillment.confirm_returned(note.name, "[]", 0),
+					lambda: noon_fulfillment.confirm_returned(note.name, "[]"),
 				):
 					with self.assertRaises(frappe.PermissionError):
 						call()
@@ -533,8 +497,8 @@ class IntegrationTestNoonDeliveryNoteShipment(IntegrationTestNoonFulfillmentBase
 			with self.set_user(reader):
 				self.assertFalse(frappe.has_permission("Delivery Note", "write", doc=note.name))
 				self.assertEqual(noon_fulfillment.get_return_lines(note.name), [])
-				self.assertEqual(noon_fulfillment.confirm_returned(note.name, "[]", 1), {"stock_entry": None})
-			confirm.assert_called_once_with(note.name, "[]", 1)
+				noon_fulfillment.confirm_returned(note.name, "[]")
+			confirm.assert_called_once_with(note.name, "[]")
 
 	# ---- contract ------------------------------------------------------------------------
 
