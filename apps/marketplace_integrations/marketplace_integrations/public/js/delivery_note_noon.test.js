@@ -515,20 +515,12 @@ function as_roles(...roles) {
 	global.frappe.user = { has_role: (role) => roles.includes(role) };
 }
 
-// A Dialog whose Table field and Check field can be driven like the real one.
+// A Dialog that records its config and whether it was shown or hidden.
 function install_dialog() {
 	const dialogs = [];
 	global.frappe.ui.Dialog = class {
 		constructor(config) {
 			this.config = config;
-			this.values = {};
-			const grid = {
-				updates: [],
-				refreshed: 0,
-				update_docfield_property: (field, property, value) => grid.updates.push([field, property, value]),
-				refresh: () => grid.refreshed++,
-			};
-			this.fields_dict = { lines: { df: { data: config.fields[0].data }, grid } };
 			dialogs.push(this);
 		}
 		show() {
@@ -536,9 +528,6 @@ function install_dialog() {
 		}
 		hide() {
 			this.hidden = true;
-		}
-		get_value(name) {
-			return this.values[name];
 		}
 	};
 	return dialogs;
@@ -582,7 +571,7 @@ test("a held note shows the intro that tells a Noon User to confirm the return",
 	assert.equal(intros.length, 1);
 });
 
-test("the dialog lists the lines with Returned Qty defaulting to Shipped Qty and read-only until the box is ticked", async () => {
+test("the dialog lists the lines with a read-only Returned Qty equal to Shipped Qty and nothing else", async () => {
 	const { mod, calls } = load({ responses: { get_return_lines: RETURN_LINES } });
 	const dialogs = install_dialog();
 	const frm = make_form(held_note());
@@ -598,19 +587,8 @@ test("the dialog lists the lines with Returned Qty defaulting to Shipped Qty and
 		["shipped_qty", "Shipped Qty", 1],
 		["returned_qty", "Returned Qty", 1],
 	]);
-	assert.equal(dialogs[0].config.fields[1].label, "Create Material Issue for broken/missing units");
+	assert.equal(dialogs[0].config.fields.length, 1);
 	assert.equal(table.cannot_add_rows, 1);
-
-	const dialog = dialogs[0];
-	const grid = dialog.fields_dict.lines.grid;
-	dialog.values.write_off = 1;
-	dialog.config.fields[1].onchange();
-	assert.deepEqual(grid.updates.pop(), ["returned_qty", "read_only", 0]);
-	table.data[0].returned_qty = 1;
-	dialog.values.write_off = 0;
-	dialog.config.fields[1].onchange();
-	assert.deepEqual(grid.updates.pop(), ["returned_qty", "read_only", 1]);
-	assert.equal(table.data[0].returned_qty, 3); // unticking puts every line back to "all returned"
 });
 
 test("a note without stock lines opens no dialog", async () => {
@@ -621,30 +599,20 @@ test("a note without stock lines opens no dialog", async () => {
 	assert.equal(msgprints.length, 1);
 });
 
-test("confirming without the write-off sends every shipped quantity, then reloads the form", async () => {
-	const { mod, calls, alerts } = load({ responses: { confirm_returned: { stock_entry: null } } });
+test("confirming sends every shipped quantity, then reloads the form", async () => {
+	const { mod, calls, alerts } = load({ responses: { confirm_returned: null } });
 	const dialogs = install_dialog();
 	const frm = make_form(held_note());
 	const dialog = mod.open_return_dialog(frm, RETURN_LINES);
-	await dialog.config.primary_action({ write_off: 0, lines: [{ name: "row-1", shipped_qty: 3, returned_qty: 1 }] });
+	await dialog.config.primary_action({ lines: [{ name: "row-1", shipped_qty: 3, returned_qty: 1 }] });
 	assert.match(calls[0].method, /noon_fulfillment\.confirm_returned$/);
+	assert.deepEqual(Object.keys(calls[0].args), ["delivery_note", "lines"]);
 	assert.equal(calls[0].args.delivery_note, "MAT-DN-1");
-	assert.equal(calls[0].args.write_off, 0);
 	assert.deepEqual(JSON.parse(calls[0].args.lines), [{ name: "row-1", returned_qty: 3 }]);
 	assert.equal(dialog.hidden, true);
 	assert.equal(frm.reloads, 1);
 	assert.equal(alerts.length, 1);
 	assert.equal(dialogs.length, 1);
-});
-
-test("confirming with the write-off sends the returned quantities typed", async () => {
-	const { mod, calls } = load({ responses: { confirm_returned: { stock_entry: "MAT-STE-1" } } });
-	install_dialog();
-	const frm = make_form(held_note());
-	const dialog = mod.open_return_dialog(frm, RETURN_LINES);
-	await dialog.config.primary_action({ write_off: 1, lines: [{ name: "row-1", shipped_qty: 3, returned_qty: 1 }] });
-	assert.equal(calls[0].args.write_off, 1);
-	assert.deepEqual(JSON.parse(calls[0].args.lines), [{ name: "row-1", returned_qty: 1 }]);
 });
 
 test("a server refusal is shown escaped, keeps the dialog open and does not reload", async () => {
@@ -653,7 +621,7 @@ test("a server refusal is shown escaped, keeps the dialog open and does not relo
 	install_dialog();
 	const frm = make_form(held_note());
 	const dialog = mod.open_return_dialog(frm, RETURN_LINES);
-	await dialog.config.primary_action({ write_off: 0, lines: [{ name: "row-1", shipped_qty: 3, returned_qty: 3 }] });
+	await dialog.config.primary_action({ lines: [{ name: "row-1", shipped_qty: 3, returned_qty: 3 }] });
 	assert.equal(msgprints.length, 1);
 	assert.equal(msgprints[0].message, "&lt;img src=x onerror=alert(1)&gt; refused");
 	assert.equal(msgprints[0].indicator, "red");
