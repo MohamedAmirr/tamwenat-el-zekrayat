@@ -2304,3 +2304,4 @@ The row was refused.,رُفض الصف.
 Create the Credit Note from each Noon Return form.,أنشئ إشعار الدائن من نموذج كل مرتجع Noon.
 There is no enabled Noon Marketplace Account that you can read.,لا يوجد حساب سوق Noon مفعّل يمكنك الاطلاع عليه.
 "Restock drafts a Sales Return into the account warehouse. Damaged and Damaged, Noon paid come back to us: a Sales Return is drafted into the damaged warehouse, so they are not restocked.","""إعادة للمخزون"" يُنشئ مسودة مرتجع مبيعات إلى مستودع الحساب. ""تالف"" و""تالف، دفعت Noon"" يعودان إلينا: تُنشأ مسودة مرتجع مبيعات إلى مستودع التالف، فلا يُعاد تخزينهما."
+Set by the system when all delivered goods of this order came back.,يحدده النظام عندما تعود كل البضاعة المسلَّمة لهذا الطلب.
