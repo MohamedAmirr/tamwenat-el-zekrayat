@@ -5,7 +5,6 @@ Status as of 2026-11-09, branch `feat/502-order-lifecycle`. These came out of th
 ## Decided 2026-11-09 (recommended defaults accepted)
 
 - **C:** no code change for now; the docs do not cover Delivered after Returned or Failed. Stays open for a later decision.
-- **J:** prepaid Shopify orders are cancelled by hand. A refund flow is a separate issue.
 - **L:** option (b), keep Needs Attention and Retry.
 - **M:** keep "Waiting for Goods" until T1 is decided.
 - **K and H:** accepted as built.
@@ -22,16 +21,6 @@ The sections below keep the original reasoning.
 **Effect of leaving it:** if Bosta later reports Delivered, the stage stays Returned or Failed, and the nightly check (`order_lifecycle_reconciliation.py`, the `code == 45` branch) reports the note every night.
 
 **If yes:** extend `may_move_back` and the `code == 45` branch in `_held_by_rank`, add tests, update the docs.
-
-## J. Cancel Order for prepaid Shopify orders
-
-**Question:** how should Cancel Order handle a prepaid Shopify order that has a submitted Payment Entry?
-
-**Today:** `services/order_cancel.py` refuses any submitted Payment Entry that references the order, so prepaid orders cannot use Cancel Order. Decided: do not use ERPNext's "Unlink Advance Payment on Cancellation of Order" setting. No refund doctype or flow exists in this app (`shopify_payments.py`: "No payout, fee or refund handling"). The only candidate is a native Payment Entry (Pay) to the customer, which would be a new accounting flow.
-
-**Needed to proceed:** the paying account, the mode of payment, and whether the refund goes through the Shopify gateway or is recorded only in ERPNext.
-
-**Effect of leaving it:** prepaid orders must be cancelled by hand.
 
 ## L. Second COD round after Edit Order adds items
 

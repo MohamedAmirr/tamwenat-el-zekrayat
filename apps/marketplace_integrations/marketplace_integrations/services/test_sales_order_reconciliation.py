@@ -516,6 +516,37 @@ class UnitTestSalesOrderReconciliation(UnitTestCase):
 
 		self.assertEqual(result["outcome"], UNSUPPORTED_COMPENSATING_TRANSACTION)
 
+	def test_an_open_returned_order_with_a_shopify_cancel_echo_is_closed_not_cancelled(self):
+		# #563: delivered and fully returned (delivered_qty 0), no advance; the evidence carries
+		# compensating_document_submitted for a Returned order (sales_order_sync._reconciliation_evidence).
+		result = plan(
+			self.previous,
+			self._current(),
+			{"cancellation": "full", "compensating_document_submitted": True},
+			self.erp_state,
+		)
+		self.assertEqual(result["outcome"], CLOSE_REMAINDER)
+
+	def test_a_paid_returned_order_with_a_shopify_cancel_echo_is_closed_not_blocked_by_the_advance(self):
+		self.erp_state["advance_paid"] = 100
+		result = plan(
+			self.previous,
+			self._current(),
+			{"cancellation": "full", "compensating_document_submitted": True},
+			self.erp_state,
+		)
+		self.assertEqual(result["outcome"], CLOSE_REMAINDER)
+
+	def test_a_closed_returned_order_with_a_shopify_cancel_echo_is_no_action(self):
+		self.erp_state.update({"status": "Closed"})
+		result = plan(
+			self.previous,
+			self._current(),
+			{"cancellation": "full", "compensating_document_submitted": True},
+			self.erp_state,
+		)
+		self.assertEqual(result["outcome"], NO_ACTION)
+
 	def test_cancellation_with_outstanding_remainder_closes_remainder(self):
 		self.erp_state["lines"][0]["delivered_qty"] = 1
 

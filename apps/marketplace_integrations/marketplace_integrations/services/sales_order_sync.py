@@ -2047,11 +2047,19 @@ def _reconciliation_evidence(order):
 		instruction = platform_instruction(order)
 		if instruction:
 			evidence = {**evidence, "inactive_order_instruction": instruction}
-	if _prepared_return_submitted(order):
-		# The draft return this app prepared (#364) was submitted by a person: the compensating
-		# transaction exists, so the return/refund evidence no longer blocks.
+	if _prepared_return_submitted(order) or _order_returned(order):
+		# The draft return this app prepared (#364) was submitted by a person, or every delivered unit came back
+		# (``custom_returned``, #562; Cancel Order closes such an order, #563): the compensating transaction exists,
+		# so the return/refund evidence no longer blocks and a cancel is planned as a close, never a cancel
+		# ERPNext would refuse.
 		evidence = {**evidence, "compensating_document_submitted": True}
 	return evidence
+
+
+def _order_returned(order):
+	"""The linked Sales Order is flagged Returned (``custom_returned``)."""
+	sales_order = getattr(order, "erpnext_sales_order", None)
+	return bool(sales_order and frappe.db.get_value("Sales Order", sales_order, "custom_returned"))
 
 
 def _prepared_return_submitted(order):
