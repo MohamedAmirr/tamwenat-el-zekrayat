@@ -800,6 +800,7 @@
 	// The partial or reviewed shipment stays Create > Delivery Note.
 	const CREATE_SHIPMENT_METHOD = "marketplace_integrations.api.order_shipment.create_shipment";
 	const SHIPMENT_STATE_METHOD = "marketplace_integrations.api.order_shipment.shipment_state";
+	const CUSTOMER_NOTE_STATE_METHOD = "marketplace_integrations.api.order_shipment.customer_note_state";
 	// Exposed so a test can shorten the wait.
 	const SHIPMENT_TIMING = { poll_ms: 2000, limit: 30 };
 	// Mirrors BOSTA_EXCLUDED_PLATFORMS in integrations/bosta/constants.py (a test keeps the two equal).
@@ -905,12 +906,56 @@
 		return watch_shipment(frm, note, dialog, 0, wait);
 	}
 
-	function run_create_shipment(frm) {
+	// #567: an order with a Shopify customer note first offers to add it to the new Delivery Note as a comment.
+	// The server decides what is added (services/customer_note.py); the note is shown escaped and read-only.
+	// Without a note, or when the note cannot be read, the one-click flow below runs unchanged.
+	function start_create_shipment(frm) {
+		return frappe
+			.call({ method: CUSTOMER_NOTE_STATE_METHOD, args: { sales_order: frm.doc.name } })
+			.then(
+				(r) => (r && r.message) || {},
+				() => ({})
+			)
+			.then((state) => {
+				if (!state.has_note) return run_create_shipment(frm);
+				return show_customer_note_dialog(frm, state.note);
+			});
+	}
+
+	function show_customer_note_dialog(frm, note) {
+		const dialog = new frappe.ui.Dialog({
+			title: __("Create Shipment"),
+			fields: [
+				{
+					fieldtype: "HTML",
+					fieldname: "customer_note",
+					options: `<p class="text-muted">${frappe.utils.escape_html(__("Customer note"))}</p><p style="white-space: pre-wrap">${frappe.utils.escape_html(note || "")}</p>`,
+				},
+				{
+					fieldtype: "Check",
+					fieldname: "add_customer_note",
+					label: __("Add the customer note to the Delivery Note as a comment"),
+					default: 1,
+				},
+			],
+			primary_action_label: __("Create Shipment"),
+			primary_action(values) {
+				dialog.hide();
+				return run_create_shipment(frm, values.add_customer_note ? 1 : 0, true);
+			},
+		});
+		dialog.show();
+		return dialog;
+	}
+
+	function run_create_shipment(frm, add_customer_note, send_choice) {
+		const args = { sales_order: frm.doc.name };
+		if (send_choice) args.add_customer_note = add_customer_note;
 		return frappe
 			.call({
 				method: CREATE_SHIPMENT_METHOD,
 				type: "POST",
-				args: { sales_order: frm.doc.name },
+				args,
 				freeze: true,
 				freeze_message: __("Creating the Delivery Note..."),
 			})
@@ -941,7 +986,7 @@
 
 	function add_create_shipment_button(frm) {
 		if (!can_offer_create_shipment(frm)) return;
-		frm.add_custom_button(__("Create Shipment"), () => run_create_shipment(frm));
+		frm.add_custom_button(__("Create Shipment"), () => start_create_shipment(frm));
 	}
 
 	function add_cancel_button(frm, option) {
@@ -1228,6 +1273,8 @@
 			add_create_shipment_button,
 			can_offer_create_shipment,
 			run_create_shipment,
+			start_create_shipment,
+			show_customer_note_dialog,
 			SHIPMENT_TIMING,
 			can_offer_cancel_order,
 			open_cancel_order,

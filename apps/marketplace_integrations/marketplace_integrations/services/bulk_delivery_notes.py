@@ -28,7 +28,7 @@ import time
 import frappe
 from frappe import _
 from frappe.desk.doctype.notification_log.notification_log import enqueue_create_notification
-from frappe.utils import cstr, escape_html, strip_html_tags
+from frappe.utils import cint, cstr, escape_html, strip_html_tags
 
 from marketplace_integrations.services.order_shipment import (
 	ACCEPTED,
@@ -93,8 +93,8 @@ def parse_orders(sales_orders):
 	return names
 
 
-def queue_bulk(sales_orders, shipping_method):
-	"""Validate and queue the job. Returns ``{"queued": True, "count", "run_id", "orders"}``, or
+def queue_bulk(sales_orders, shipping_method, add_customer_note=1):
+	"""Validate and queue the job. ``add_customer_note`` (#567) is carried to every new note. Returns ``{"queued": True, "count", "run_id", "orders"}``, or
 	``{"queued": False, "message"}`` when a run of this user is already queued or running."""
 	names = parse_orders(sales_orders)
 	if shipping_method not in SHIPPING_METHODS:
@@ -109,6 +109,7 @@ def queue_bulk(sales_orders, shipping_method):
 		deduplicate=True,
 		sales_orders=names,
 		shipping_method=shipping_method,
+		add_customer_note=cint(add_customer_note),
 		requested_by=frappe.session.user,
 		lang=frappe.local.lang,
 		run_id=run_id,
@@ -127,7 +128,7 @@ def queue_bulk(sales_orders, shipping_method):
 # ---------------------------------------------------------------------------
 
 
-def run_bulk(sales_orders, shipping_method, requested_by, lang=None, run_id=None):
+def run_bulk(sales_orders, shipping_method, requested_by, lang=None, run_id=None, add_customer_note=1):
 	"""The job: one order at a time as the requesting user, a bounded watch of the queued notes, then the
 	summary. Progress goes to the requesting user's Desk. Never raises: ``process_order`` catches every
 	order."""
@@ -156,7 +157,7 @@ def run_bulk(sales_orders, shipping_method, requested_by, lang=None, run_id=None
 		for index, name in enumerate(sales_orders):
 			rows[index]["status"] = CREATING
 			publish("creating", processed=index)
-			rows[index] = process_order(name, shipping_method)
+			rows[index] = process_order(name, shipping_method, add_customer_note)
 			if rows[index]["status"] == SKIPPED:
 				hide_unreadable_note(rows[index])
 			publish("creating", processed=index + 1)
