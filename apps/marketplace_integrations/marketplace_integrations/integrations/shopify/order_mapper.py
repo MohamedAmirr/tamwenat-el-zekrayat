@@ -61,6 +61,7 @@ def normalize_order(order):
 		"customer_phone_number": _customer_phone_number(default_phone, shipping_address, billing_address),
 		"customer_email": default_email.get("emailAddress"),
 		"customer_formatted_address": ", ".join(address.get("formatted") or []),
+		"customer_note": cstr(order.get("note")).strip() or None,
 		"customer_city": address.get("city"),
 		"customer_latitude": address.get("latitude"),
 		"customer_longitude": address.get("longitude"),

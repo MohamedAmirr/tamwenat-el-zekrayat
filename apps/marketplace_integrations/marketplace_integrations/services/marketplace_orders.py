@@ -41,6 +41,7 @@ ORDER_FIELDS = (
 	"customer_last_name",
 	"customer_phone_number",
 	"customer_formatted_address",
+	"customer_note",
 	"customer_city",
 	"customer_latitude",
 	"customer_longitude",

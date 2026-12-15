@@ -2354,3 +2354,8 @@ Shopify has not confirmed the cancellation yet. Press Cancel Order again to chec
 The order was not closed yet,لم يُغلق الطلب بعد
 "The goods came back. A refund draft is sent to Accounts, the order is cancelled on {0} and the Sales Order is closed, because ERPNext cannot cancel an order whose delivery and return are booked. This cannot be undone.","عادت البضاعة. تُرسل مسودة استرداد إلى الحسابات ويُلغى الطلب على {0} ويُغلق أمر البيع، لأن ERPNext لا يمكنه إلغاء أمر تم تسجيل تسليمه وإرجاعه. لا يمكن التراجع عن ذلك."
 "The goods came back. The order is cancelled on {0} and the Sales Order is closed, because ERPNext cannot cancel an order whose delivery and return are booked. This cannot be undone.","عادت البضاعة. يُلغى الطلب على {0} ويُغلق أمر البيع، لأن ERPNext لا يمكنه إلغاء أمر تم تسجيل تسليمه وإرجاعه. لا يمكن التراجع عن ذلك."
+Customer Note,ملاحظة العميل
+Customer Note Comment Hash,بصمة تعليق ملاحظة العميل
+Internal (#566): sha256 of the customer note last posted as a Sales Order comment; the idempotency key (services/customer_note.py).,داخلي (#566): بصمة sha256 لآخر ملاحظة عميل نُشرت كتعليق على أمر البيع؛ وهي مفتاح منع التكرار (services/customer_note.py).
+Customer note from Shopify: {0},ملاحظة العميل من Shopify: {0}
+Customer note changed on Shopify: {0},تم تغيير ملاحظة العميل على Shopify: {0}

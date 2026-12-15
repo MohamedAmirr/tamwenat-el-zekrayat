@@ -548,6 +548,31 @@ class IntegrationTestMarketplaceOrder(IntegrationTestCase):
             frappe.utils.get_datetime(marker),
         )
 
+    def test_a_stale_copy_never_changes_the_customer_note_comment_hash(self):
+        account = self.make_account()
+        order = upsert_marketplace_order(account.name, self.sample_order())
+
+        # NULL overwrite: a copy loaded before the hash was set must not blank it.
+        stale = frappe.get_doc("Marketplace Order", order.name)
+        frappe.db.set_value(
+            "Marketplace Order", order.name, "customer_note_comment_hash", "a" * 64, update_modified=False
+        )
+        stale.save()
+        self.assertEqual(
+            frappe.db.get_value("Marketplace Order", order.name, "customer_note_comment_hash"), "a" * 64
+        )
+
+        # Older-hash restore: a copy holding an older hash must not bring it back.
+        stale = frappe.get_doc("Marketplace Order", order.name)
+        frappe.db.set_value(
+            "Marketplace Order", order.name, "customer_note_comment_hash", "b" * 64, update_modified=False
+        )
+        stale.customer_note_comment_hash = "a" * 64
+        stale.save()
+        self.assertEqual(
+            frappe.db.get_value("Marketplace Order", order.name, "customer_note_comment_hash"), "b" * 64
+        )
+
     def test_an_order_that_never_had_the_marker_is_unaffected(self):
         account = self.make_account()
         order = upsert_marketplace_order(account.name, self.sample_order())
