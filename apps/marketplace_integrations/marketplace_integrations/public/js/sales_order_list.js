@@ -103,6 +103,16 @@
 				color: "red",
 				tip: __("A delivery attempt failed. Next step: follow up with Bosta."),
 			},
+			returned: {
+				label: __("Returned"),
+				color: "gray",
+				tip: __("Everything that was delivered came back, sound or damaged. Nothing left to do."),
+			},
+			partly_returned: {
+				label: __("Partly returned"),
+				color: "orange",
+				tip: __("Some of the goods came back or were reported damaged. Next step: open the return Delivery Note and finish it."),
+			},
 			waiting_for_stock: {
 				label: __(WAITING_FOR_STOCK),
 				color: "red",

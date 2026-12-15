@@ -125,6 +125,32 @@ def return_fee_account_problem(account_name, company):
 	return None
 
 
+def damaged_goods_account_problem(account_name, company):
+	"""Why ``account_name`` cannot carry the cost of damaged or missing returned goods (#571), or None when it can.
+	Same checks as ``return_fee_account_problem`` but an Expense account. Shared by Marketplace Account validation and
+	the booking of the loss (the account can change after the Marketplace Account was saved)."""
+	values = frappe.db.get_value(
+		"Account", account_name, ["company", "is_group", "disabled", "root_type"], as_dict=True
+	)
+	if not values:
+		return _("Damaged Goods Expense Account {0} does not exist.").format(account_name)
+	if not company:
+		return _("Set the ERPNext Company before choosing the Damaged Goods Expense Account.")
+	if values.company != company:
+		return _("Damaged Goods Expense Account {0} does not belong to Company {1}.").format(
+			account_name, company
+		)
+	if values.is_group:
+		return _("Damaged Goods Expense Account {0} is a group account; choose a leaf account.").format(
+			account_name
+		)
+	if values.disabled:
+		return _("Damaged Goods Expense Account {0} is disabled.").format(account_name)
+	if values.root_type != "Expense":
+		return _("Damaged Goods Expense Account {0} must be an Expense account.").format(account_name)
+	return None
+
+
 def clearing_account_problem(account_name, company):
 	"""Why ``account_name`` cannot be the clearing account of a mirrored Shopify payment, or None when it can.
 
@@ -208,6 +234,7 @@ class MarketplaceAccount(Document):
 		self.validate_warehouse()
 		self.validate_shipping_account()
 		self.validate_return_fee_account()
+		self.validate_damaged_goods_account()
 		self.validate_payment_gateways()
 		self.validate_shipping_method_rules()
 		# validate_shopify_account() must run BEFORE validate_unique_account_identity():
@@ -306,6 +333,15 @@ class MarketplaceAccount(Document):
 		if self.platform != "Shopify" or not self.erpnext_return_fee_account:
 			return
 		problem = return_fee_account_problem(self.erpnext_return_fee_account, self.erpnext_company)
+		if problem:
+			frappe.throw(problem)
+
+	def validate_damaged_goods_account(self):
+		"""The Shopify damaged goods expense account must be a usable Expense account of this account's Company (see
+		``damaged_goods_account_problem()``)."""
+		if self.platform != "Shopify" or not self.erpnext_damaged_goods_account:
+			return
+		problem = damaged_goods_account_problem(self.erpnext_damaged_goods_account, self.erpnext_company)
 		if problem:
 			frappe.throw(problem)
 

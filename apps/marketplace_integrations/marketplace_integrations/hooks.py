@@ -53,6 +53,7 @@ doctype_js = {
 		"public/js/noon_invoice.js",
 		"public/js/delivery_note_bosta.js",
 		"public/js/delivery_note_noon.js",
+		"public/js/delivery_note_returns.js",
 	],
 }
 # carrier_status.js / platform_badge.js (shared colors and pills) come before the list script of
@@ -226,6 +227,8 @@ doc_events = {
 			"marketplace_integrations.services.order_cancel_cascade.queue_noon_order_cancel",
 			# #562: a note changes the Sales Order's Returned flag (a queued job, no HTTP).
 			_RETURNED_HANDLER,
+			# #571: cancels the Journal Entry that booked the damaged goods of a return note.
+			"marketplace_integrations.services.order_return_inspection.on_cancel",
 		],
 		"on_submit": [
 			_RECHECK_HANDLER,
@@ -234,11 +237,22 @@ doc_events = {
 			"marketplace_integrations.services.delivery_note_workflow.fix_state_after_submit",
 			"marketplace_integrations.services.carrier_shipments.after_submit",
 			_RETURNED_HANDLER,
+			# #571: books the damaged goods of a return note (a Journal Entry) in the submit's transaction.
+			"marketplace_integrations.services.order_return_inspection.on_submit",
 		],
 		# The guard comes first: it cancels the shipment of a draft before the delete, or refuses when it cannot.
-		"on_trash": [_CARRIER_DELETE_GUARD, _RECHECK_HANDLER],
+		# #571: the refusal to delete a return closed as fully damaged comes before it, so no carrier call is made first.
+		"on_trash": [
+			"marketplace_integrations.services.order_return_inspection.guard_delete",
+			_CARRIER_DELETE_GUARD,
+			_RECHECK_HANDLER,
+		],
 		"before_cancel": _CARRIER_GUARD,
-		"validate": "marketplace_integrations.services.carrier_shipments.validate_delivery_note",
+		# #571: the damaged goods table and the shipping charge of a Shopify return note (after the carrier rules).
+		"validate": [
+			"marketplace_integrations.services.carrier_shipments.validate_delivery_note",
+			"marketplace_integrations.services.order_return_inspection.validate",
+		],
 		# One-step shipment: a NEW draft note of a carrier with REQUEST_ON_INSERT (Bosta) starts its shipment
 		# (a job queued after the commit). Other carriers and return notes are untouched.
 		# #567: the Shopify customer note is commented on a new note when custom_add_customer_note is ticked (never raises).
@@ -246,7 +260,11 @@ doc_events = {
 			"marketplace_integrations.services.carrier_shipments.request_shipment_on_insert",
 			"marketplace_integrations.services.customer_note.add_to_delivery_note",
 		],
-		"before_submit": "marketplace_integrations.services.carrier_shipments.require_shipment_created",
+		"before_submit": [
+			"marketplace_integrations.services.carrier_shipments.require_shipment_created",
+			# #571: sound plus damaged quantities within the original note, and a Damaged Goods Expense Account.
+			"marketplace_integrations.services.order_return_inspection.check_before_submit",
+		],
 	},
 	"Sales Invoice": {**_RECHECK_EVENTS, **_PLATFORM_NAMING},
 	"Payment Entry": {
@@ -351,7 +369,7 @@ workflow_methods = [
 # no doc_events for the catalog doctypes; do not add one for them here. The
 # only doc_events are the #364 Marketplace Order re-check handlers, the #368 Noon Sales
 # Order Item row check (and the #500 Shopify one), the #391/#393 Delivery Note and Sales Order carrier handlers, the Sales Order cancel
-# cascade handlers (services/order_cancel_cascade.py), the #562 Returned flag handlers (services/order_returned.py), the #567 customer note comment on a new Delivery Note (services/customer_note.py) and the platform naming series before_naming hook above.
+# cascade handlers (services/order_cancel_cascade.py), the #562 Returned flag handlers (services/order_returned.py), the #567 customer note comment on a new Delivery Note (services/customer_note.py), the #571 damaged goods handlers on a return Delivery Note (services/order_return_inspection.py) and the platform naming series before_naming hook above.
 scheduler_events = {
 	# #367: the hourly jobs run at staggered minutes instead of all at :00, where
 	# Frappe's own hourly jobs also start; prod hit "(1040) Too many connections" there.
@@ -595,6 +613,11 @@ fixtures = [
 					"Delivery Note-custom_actual_cost_received_on",
 					"Delivery Note-custom_return_source",
 					"Delivery Note-custom_returned_cod",
+					# #571: the damaged or missing goods of a return note, and its "inspection finished" lock
+					"Delivery Note-custom_damaged_goods",
+					"Delivery Note-custom_inspection_closed",
+					"Delivery Note-custom_inspection_closed_on",
+					"Journal Entry-custom_return_delivery_note",
 					"Delivery Note-custom_last_integration_error",
 					"Delivery Note-custom_carrier_request_snapshot",
 					"Delivery Note-custom_noon_generate_awb",

@@ -236,6 +236,8 @@ test("each stage and payment shows one plain pill with a colour and a hover line
 		[{ stage: "delivered", payment: "marketplace" }, "Delivered and paid", "green"],
 		[{ stage: "problem", payment: "cod" }, "Delivery problem", "red"],
 		[{ stage: "attempt_failed", payment: "cod" }, "Delivery problem", "red"],
+		[{ stage: "returned", payment: "cod" }, "Returned", "gray"],
+		[{ stage: "partly_returned", payment: "cod" }, "Partly returned", "orange"],
 	];
 	for (const [state, label, color] of cases) {
 		await load_page(module_exports, { "SO-1": state }, [row("SO-1")]);
@@ -454,6 +456,8 @@ test("the legend lists every state once with its meaning, escaped", () => {
 		"Delivered, payment not received",
 		"Delivered and paid",
 		"Waiting for Stock",
+		"Returned",
+		"Partly returned",
 	]) {
 		assert.equal(status.split(`>${label}<`).length - 1, 1, label);
 	}

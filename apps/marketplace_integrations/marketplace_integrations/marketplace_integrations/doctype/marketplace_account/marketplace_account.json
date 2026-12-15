@@ -44,6 +44,7 @@
   "shopify_payments_section",
   "shopify_payment_gateways",
   "erpnext_return_fee_account",
+  "erpnext_damaged_goods_account",
   "platform_status_tab",
   "outlet_status_section",
   "external_status",
@@ -358,6 +359,14 @@
   },
   {
    "depends_on": "eval:doc.platform==\"Shopify\"",
+   "description": "Expense account that carries the cost of damaged or missing goods of a returned Shopify order. The cost is moved to it from the cost of goods sold account when the return is submitted. Required before a return with damaged goods can be submitted.",
+   "fieldname": "erpnext_damaged_goods_account",
+   "fieldtype": "Link",
+   "label": "Damaged Goods Expense Account",
+   "options": "Account"
+  },
+  {
+   "depends_on": "eval:doc.platform==\"Shopify\"",
    "description": "Maps each Shopify payment gateway (exact name) to the Mode of Payment and Clearing Account used for its mirrored Payment Entries.",
    "fieldname": "shopify_payment_gateways",
    "fieldtype": "Table",
@@ -374,7 +383,7 @@
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-20 12:00:00.000000",
+ "modified": "2026-12-15 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Marketplace Integrations",
  "name": "Marketplace Account",

@@ -34,6 +34,9 @@ DELIVERED = "delivered"
 PROBLEM = "problem"
 ATTEMPT_FAILED = "attempt_failed"
 PROBLEM_STAGES = (PROBLEM, ATTEMPT_FAILED)
+#: #571: goods came back. ``returned`` = the order's Returned flag; ``partly_returned`` = some returned or damaged quantity.
+RETURNED = "returned"
+PARTLY_RETURNED = "partly_returned"
 
 PAID_IN_ADVANCE = "advance"
 PAID_BY_INVOICE = "invoice"
@@ -95,6 +98,18 @@ def combine_stages(note_stages, per_delivered, covered_qty=None, order_qty=None)
 	return min(live, key=_RANK.__getitem__)
 
 
+def returned_stage(stage, returned_flag, returned_qty):
+	"""The stage once returns are taken into account (#571). An order whose Returned flag is set is ``returned``,
+	whatever its notes say (a Bosta-returned note would otherwise show "Delivery problem" for ever). An order with some
+	returned or damaged quantity is ``partly_returned`` when its stage is a problem or Delivered; a note still being
+	prepared or on the way again (a re-delivery) keeps its own stage."""
+	if int(flt(returned_flag)) == 1:
+		return RETURNED
+	if flt(returned_qty) > _QTY_TOLERANCE and stage in (*PROBLEM_STAGES, DELIVERED):
+		return PARTLY_RETURNED
+	return stage
+
+
 def payment_kind(order, invoice_outstanding):
 	"""``order``: custom_marketplace_platform, grand_total, rounded_total, advance_paid, per_billed.
 	``invoice_outstanding``: the outstanding amounts of the order's submitted, non-return Sales Invoices. Paid by
@@ -151,6 +166,7 @@ def get_states(names):
 			"advance_paid",
 			"per_delivered",
 			"per_billed",
+			"custom_returned",
 		],
 		limit_page_length=0,
 	)
@@ -162,11 +178,13 @@ def get_states(names):
 	order_qty = _order_quantities(allowed)
 	notes_of = _notes_by_order(allowed)
 	outstanding_of = _invoice_outstanding_by_order(allowed)
+	returned_of = _returned_quantities(allowed)
 	result = {}
 	for order in orders:
 		stages, covered = notes_of.get(order.name, ([], 0))
+		stage = combine_stages(stages, order.per_delivered, covered, order_qty.get(order.name))
 		result[order.name] = {
-			"stage": combine_stages(stages, order.per_delivered, covered, order_qty.get(order.name)),
+			"stage": returned_stage(stage, order.get("custom_returned"), returned_of.get(order.name, 0)),
 			"payment": payment_kind(order, outstanding_of.get(order.name, [])),
 		}
 		if result[order.name]["payment"] == PARTIALLY_PAID:
@@ -185,6 +203,55 @@ def _order_quantities(orders):
 		parent_doctype="Sales Order",
 	):
 		totals[row.parent] = totals.get(row.parent, 0) + flt(row.qty)
+	return totals
+
+
+def _returned_quantities(orders):
+	"""``{sales_order: returned quantity}``: the returned quantity ERPNext keeps on the order's rows (submitted return
+	notes) plus the damaged or missing quantity of its inspected return notes (submitted, or a draft closed as fully
+	damaged, #571). A fixed number of queries for the whole page."""
+	totals = {}
+	for row in frappe.get_all(
+		"Sales Order Item",
+		filters={"parent": ["in", orders], "parenttype": "Sales Order"},
+		fields=["parent", "returned_qty"],
+		limit_page_length=0,
+		parent_doctype="Sales Order",
+	):
+		totals[row.parent] = totals.get(row.parent, 0) + flt(row.returned_qty)
+	links = frappe.get_all(
+		"Delivery Note Item",
+		filters={"against_sales_order": ["in", orders], "parenttype": "Delivery Note", "docstatus": ["<", 2]},
+		fields=["against_sales_order", "parent"],
+		distinct=True,
+		limit_page_length=0,
+		parent_doctype="Delivery Note",
+	)
+	if not links:
+		return totals
+	counted = {
+		row.name
+		for row in frappe.get_all(
+			"Delivery Note",
+			filters={"name": ["in", list({link.parent for link in links})], "is_return": 1, "docstatus": ["<", 2]},
+			fields=["name", "docstatus", "custom_inspection_closed"],
+			limit_page_length=0,
+		)
+		if row.docstatus == 1 or row.custom_inspection_closed
+	}
+	if not counted:
+		return totals
+	order_of = {link.parent: link.against_sales_order for link in links}
+	for row in frappe.get_all(
+		"Returned Damaged Item",
+		filters={"parent": ["in", list(counted)], "parenttype": "Delivery Note"},
+		fields=["parent", "damaged_qty"],
+		limit_page_length=0,
+		parent_doctype="Delivery Note",
+	):
+		order = order_of.get(row.parent)
+		if order:
+			totals[order] = totals.get(order, 0) + flt(row.damaged_qty)
 	return totals
 
 

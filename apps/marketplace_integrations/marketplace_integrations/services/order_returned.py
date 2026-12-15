@@ -7,7 +7,10 @@
 return Delivery Note (a "Returned by Bosta" return, a Customer Return Pickup or a manual Sales Return) and every Sales
 Order Item has ``delivered_qty`` <= 0 and ``returned_qty`` >= ``qty`` (ERPNext's status updater keeps both in the row's
 ``qty`` unit: a return note lowers ``delivered_qty`` and raises ``returned_qty`` through ``so_detail``), that is,
-everything ordered was delivered and came back. A partial return, or an order only partly delivered, stays 0. It exists so the Sales Order list can be
+everything ordered was delivered and came back. The units typed as damaged or missing on the return notes (#571, table
+``custom_damaged_goods``, resolved to the Sales Order Item through ``dn_detail`` -> original row -> ``so_detail``) count as back
+too: ``returned_qty`` + the damaged quantity >= ``qty`` and ``delivered_qty`` - the damaged quantity <= 0. A return note
+counts when it is submitted or a draft closed by ``order_return_inspection.finish_inspection``. A partial return, or an order only partly delivered, stays 0. It exists so the Sales Order list can be
 filtered by it (``in_standard_filter``); it changes no status and closes nothing.
 
 ``queue_recompute`` (Delivery Note ``on_submit`` / ``on_cancel``, EVERY note against a Sales Order: a re-delivery or a
@@ -57,26 +60,26 @@ def queue_recompute(doc, method=None):
 
 
 def _is_fully_returned(sales_order):
-	"""True when a submitted return Delivery Note is against the order and no item has a delivered quantity left."""
-	note_names = frappe.get_all(
-		"Delivery Note Item",
-		filters={"against_sales_order": sales_order, "parenttype": "Delivery Note", "docstatus": 1},
-		pluck="parent",
-	)
-	if not note_names or not frappe.db.exists(
-		"Delivery Note", {"name": ["in", list(set(note_names))], "is_return": 1, "docstatus": 1}
-	):
+	"""True when an inspected return Delivery Note (submitted, or a draft closed as fully damaged, #571) is against the
+	order and no item has a delivered quantity left."""
+	from marketplace_integrations.services import order_return_inspection
+
+	if not order_return_inspection.counted_return_notes(sales_order):
 		return False
+	damaged = order_return_inspection.damaged_by_order_item(sales_order)
 	items = frappe.get_all(
 		"Sales Order Item",
 		filters={"parent": sales_order, "parenttype": "Sales Order"},
-		fields=["qty", "delivered_qty", "returned_qty"],
+		fields=["name", "qty", "delivered_qty", "returned_qty"],
 	)
-	# Everything ordered was delivered and came back: no unit is with the customer and the returned quantity covers the
-	# ordered quantity on every row. ERPNext keeps delivered_qty and returned_qty in the row's own `qty` unit (source
+	# Everything ordered was delivered and came back, sound or damaged: no unit is with the customer once the damaged
+	# ones (which no return row removes from delivered_qty) are taken off, and the returned plus damaged quantity covers
+	# the ordered quantity on every row. ERPNext keeps delivered_qty and returned_qty in the row's own `qty` unit (source
 	# field `qty`, not `stock_qty`), so they compare with `qty` directly. A row never delivered, or only partly, fails.
 	return bool(items) and all(
-		flt(row.delivered_qty) <= 0 and flt(row.returned_qty) >= flt(row.qty) for row in items
+		flt(row.delivered_qty) - flt(damaged.get(row.name)) <= 0
+		and flt(row.returned_qty) + flt(damaged.get(row.name)) >= flt(row.qty)
+		for row in items
 	)
 
 
