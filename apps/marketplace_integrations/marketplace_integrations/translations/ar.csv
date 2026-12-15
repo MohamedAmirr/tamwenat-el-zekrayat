@@ -837,6 +837,7 @@ No ERPNext Item is mapped to this Talabat listing.,لا يوجد عنصر ERPNex
 No Shopify Location configured.,لم يتم ضبط موقع Shopify.
 No Shopify variant,لا يوجد متغيّر Shopify
 No Warehouse configured.,لم يتم ضبط مستودع.
+"No Credit Note was made for return {0}. Make it, then refund by hand.",لم يتم إنشاء إشعار دائن للمرتجع {0}. أنشئه ثم استرد المبلغ يدويا.
 No active Locations were returned by Shopify.,لم يُرجع Shopify أي مواقع نشطة.
 No active Noon Warehouses were returned.,لم تُرجَع أي مستودعات Noon نشطة.
 No eligible Noon order lines are available to synchronize.,لا توجد بنود طلب Noon مؤهلة للمزامنة.
@@ -2426,6 +2427,7 @@ Payments Freed By This Refund,الدفعات التي حررها هذا الاس
 Receivable from carrier,مستحق من شركة الشحن
 Refund Declined,تم رفض الاسترداد
 "Refund of returned goods of Sales Order {0} (return {1}), requested by {2}",استرداد بضاعة مرتجعة من أمر البيع {0} (المرتجع {1})، بطلب من {2}
+"Refund of returned goods of Credit Note {0} (return {1}), requested by {2}",استرداد بضاعة مرتجعة من إشعار الدائن {0} (المرتجع {1})، بطلب من {2}
 Refund return {0} by hand,استرد المرتجع {0} يدويا
 Refund waiting for Accounts,الاسترداد بانتظار قسم الحسابات
 Refunded,تم الاسترداد

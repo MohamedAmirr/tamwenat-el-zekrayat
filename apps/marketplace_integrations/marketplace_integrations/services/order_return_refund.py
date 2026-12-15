@@ -2,8 +2,12 @@
 # For license information, please see license.txt
 
 """Refund of returned goods and closing of a returned Shopify order (#572, epic #574): case A, the customer never
-received the order (no submitted Sales Invoice; the payment is still an advance on the Sales Order). Case B (an
-invoiced order) is #573 and is not touched here.
+received the order (no submitted Sales Invoice; the payment is still an advance on the Sales Order). Case B (#573): a
+submitted non-return Sales Invoice bills the order (delivered, then returned): ``refund_invoiced_return`` drafts the
+refund of the Credit Note that the auto invoice script makes, instead of the case A refund; ``settle_returned_order``
+then runs the same conditions but no advance and no "amount not refunded" rule, and does not close the order while a
+submitted return note has no Credit Note. A case B refund keeps ``reference_no`` empty, so ``order_of_refund`` (the
+marker note's Sales Order) is the link every lookup uses for both cases.
 
 ``process_returned_note`` (one queued job per inspected return Delivery Note, queued after the commit by the Delivery
 Note ``on_submit`` hook ``on_submit`` below or by ``order_return_inspection.after_inspection`` for a draft closed by
@@ -64,17 +68,47 @@ _TOLERANCE = 0.005
 # ---------------------------------------------------------------------------
 
 
+def order_of_refund(refund):
+	"""The Sales Order of a refund Payment Entry of returned goods (a document or a row with the marker field), found
+	through the marker return note's ``against_sales_order``. A case A refund has ``reference_no`` = the Sales Order but a
+	case B refund (#573) has no ``reference_no`` (it must stay empty so ``order_refund.is_refund_entry`` is false), so the
+	note is the one link both cases share. ``None`` when there is no marker."""
+	note = refund.get(MARKER)
+	if not note:
+		return None
+	return frappe.db.get_value(
+		"Delivery Note Item",
+		{"parent": note, "parenttype": "Delivery Note", "against_sales_order": ["is", "set"]},
+		"against_sales_order",
+	)
+
+
+def notes_of_order(sales_order):
+	"""Names of every Delivery Note (any docstatus, returns included) that has a row against the Sales Order."""
+	return frappe.get_all(
+		"Delivery Note Item",
+		filters={"against_sales_order": sales_order, "parenttype": "Delivery Note"},
+		pluck="parent",
+		distinct=True,
+		limit_page_length=0,
+		parent_doctype="Delivery Note",
+	)
+
+
 def marker_refunds(sales_order):
-	"""The refund Payment Entries (draft or submitted) of returned goods of the order: ``[{name, docstatus, note}]``."""
+	"""The refund Payment Entries (draft or submitted) of returned goods of the order, case A and case B:
+	``[{name, docstatus, note}]``. Found by the marker note (see ``order_of_refund``)."""
+	notes = notes_of_order(sales_order)
+	if not notes:
+		return []
 	return [
 		frappe._dict(name=row.name, docstatus=row.docstatus, note=row.get(MARKER))
 		for row in frappe.get_all(
 			"Payment Entry",
 			filters={
 				"payment_type": "Pay",
-				"reference_no": sales_order,
 				"docstatus": ["in", [0, 1]],
-				MARKER: ["is", "set"],
+				MARKER: ["in", notes],
 			},
 			fields=["name", "docstatus", MARKER],
 			order_by="creation asc",
@@ -197,10 +231,13 @@ def process_returned_note(return_note, requested_by=None):
 		frappe.db.commit()
 		frappe.db.get_value("Sales Order", sales_order, "name", for_update=True)
 		doc.reload()
-		if not _inspected(doc) or _has_submitted_invoice(sales_order):
+		if not _inspected(doc):
 			frappe.db.commit()
 			return
-		refund_returned_goods(return_note, requested_by or doc.modified_by)
+		if _has_submitted_invoice(sales_order):
+			refund_invoiced_return(return_note, requested_by or doc.modified_by)
+		else:
+			refund_returned_goods(return_note, requested_by or doc.modified_by)
 		settle_returned_order(sales_order)
 		frappe.db.commit()
 	except Exception:
@@ -263,6 +300,156 @@ def refund_returned_goods(note, requested_by):
 
 
 # ---------------------------------------------------------------------------
+# The refund draft of an invoiced order (case B, #573)
+# ---------------------------------------------------------------------------
+
+
+def credit_note_of(note):
+	"""Name of the submitted return Sales Invoice (Credit Note) with an item row whose ``delivery_note`` is the return
+	note, else ``None``."""
+	parents = frappe.get_all(
+		"Sales Invoice Item",
+		filters={"delivery_note": note, "docstatus": 1, "parenttype": "Sales Invoice"},
+		pluck="parent",
+		distinct=True,
+		limit_page_length=0,
+	)
+	if not parents:
+		return None
+	names = frappe.get_all(
+		"Sales Invoice",
+		filters={"name": ["in", parents], "docstatus": 1, "is_return": 1},
+		pluck="name",
+		order_by="creation asc",
+		limit_page_length=1,
+	)
+	return names[0] if names else None
+
+
+def paying_receive_entry(invoice):
+	"""``{mode_of_payment, paid_to}`` of the submitted Receive Payment Entry whose ``references`` hold the invoice (an
+	advance moved from the Sales Order to the invoice included), the oldest one; ``None`` when there is none."""
+	parents = frappe.get_all(
+		"Payment Entry Reference",
+		filters={
+			"reference_doctype": "Sales Invoice",
+			"reference_name": invoice,
+			"docstatus": 1,
+			"parenttype": "Payment Entry",
+		},
+		pluck="parent",
+		distinct=True,
+		limit_page_length=0,
+	)
+	if not parents:
+		return None
+	rows = frappe.get_all(
+		"Payment Entry",
+		filters={"name": ["in", parents], "docstatus": 1, "payment_type": "Receive"},
+		fields=["mode_of_payment", "paid_to"],
+		order_by="creation asc",
+		limit_page_length=1,
+	)
+	return rows[0] if rows else None
+
+
+def _ask_accounts_about_order(sales_order, requested_by, text):
+	"""One ToDo on the Sales Order per Accounts Manager (native assignment, as ``order_refund._ask_accounts``; the same
+	``ignore_permissions`` justification: the job runs after the keeper's right to submit the note was checked)."""
+	from frappe.desk.form import assign_to
+
+	users = order_refund.accounts_users()
+	if not users:
+		return
+	assign_to._add(
+		{
+			"assign_to": users,
+			"doctype": "Sales Order",
+			"name": sales_order,
+			"description": text,
+			"assigned_by": requested_by,
+		},
+		ignore_permissions=True,
+	)
+
+
+def refund_invoiced_return(note, requested_by):
+	"""Case B: make the DRAFT refund of the Credit Note of the return note ``note`` (a name) and ask Accounts to submit it;
+	return its name or ``None``. The caller holds the Sales Order row lock and has checked that the note is inspected.
+	Does not commit.
+
+	* Nothing when the note was declined, has no sound goods (a closed draft: no Credit Note exists), or already has a
+	  refund (one draft per note).
+	* No Credit Note: a Comment and a ToDo to Accounts on the Sales Order, no draft; the order stays open.
+	* Refundable = ``min(abs(Credit Note outstanding), what the customer paid on the original invoice)`` where paid =
+	  ``grand_total - outstanding_amount`` of ``return_against``. Nothing negative or nothing paid (cash on delivery not
+	  yet remitted): no draft and no Comment.
+	* The draft is ERPNext's own ``get_payment_entry("Sales Invoice", credit_note, party_amount=-refundable)``. The amount
+	  is NEGATIVE on purpose: a Credit Note's outstanding is negative, and a positive amount makes a references row of
+	  +refundable that fails "Allocated Amount cannot be greater than outstanding amount". ERPNext links the entry to the
+	  Credit Note on submit (outstanding goes to 0). Mode of Payment and ``paid_from`` are defaults taken from the Receive
+	  entry that paid the original invoice; ``reference_no`` stays empty (``order_refund.is_refund_entry`` is then false and
+	  ``link_on_submit`` does nothing) except for a Bank account, which ERPNext refuses without one: then the Credit Note's
+	  name is used (not a Sales Order, so ``is_refund_entry`` is still false)."""
+	from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+
+	doc = frappe.get_doc("Delivery Note", note)
+	scope = order_return_inspection.scope_of(doc)
+	if not scope or cint(doc.get(DECLINED)):
+		return None
+	sales_order = scope[0]
+	if any(refund.note == note for refund in marker_refunds(sales_order)):
+		return None
+	if sound_value(doc) <= 0:
+		return None
+	credit_note = credit_note_of(note)
+	if not credit_note:
+		text = _("No Credit Note was made for return {0}. Make it, then refund by hand.").format(note)
+		_comment_once(sales_order, text)
+		_ask_accounts_about_order(sales_order, requested_by, text)
+		return None
+	credit = frappe.db.get_value(
+		"Sales Invoice", credit_note, ["outstanding_amount", "return_against", "company"], as_dict=True
+	)
+	precision = order_refund._precision()
+	owed = -flt(credit.outstanding_amount)
+	if owed <= _TOLERANCE or not credit.return_against:
+		return None
+	original = frappe.db.get_value(
+		"Sales Invoice", credit.return_against, ["grand_total", "outstanding_amount"], as_dict=True
+	)
+	paid = flt(flt(original.grand_total) - flt(original.outstanding_amount), precision)
+	refundable = flt(min(owed, paid), precision)
+	if refundable <= 0:
+		return None
+
+	pay = get_payment_entry("Sales Invoice", credit_note, party_amount=-refundable)
+	paying = paying_receive_entry(credit.return_against)
+	mode = paying.mode_of_payment if paying else None
+	if mode:
+		pay.mode_of_payment = mode
+		account = order_refund.mode_account(mode, credit.company) or (paying.paid_to if paying else None)
+	else:
+		account = paying.paid_to if paying else None
+	if account:
+		pay.paid_from = account
+		currency, account_type = frappe.db.get_value("Account", account, ["account_currency", "account_type"])
+		pay.paid_from_account_currency = currency
+		pay.paid_from_account_type = account_type or ""
+	if frappe.db.get_value("Account", pay.paid_from, "account_type") == "Bank":
+		pay.reference_no = credit_note
+	pay.set(MARKER, note)
+	pay.custom_remarks = 1
+	pay.remarks = _("Refund of returned goods of Credit Note {0} (return {1}), requested by {2}").format(
+		credit_note, note, requested_by
+	)
+	pay.insert(ignore_permissions=True)
+	order_refund._ask_accounts(pay.name, sales_order, requested_by)
+	frappe.clear_messages()
+	return pay.name
+
+
+# ---------------------------------------------------------------------------
 # Settle
 # ---------------------------------------------------------------------------
 
@@ -281,6 +468,9 @@ def on_refund_submit(doc, method=None):
 	if not doc.get(MARKER) or doc.payment_type != "Pay":
 		return
 	try:
+		sales_order = order_of_refund(doc)
+		if not sales_order:
+			return
 		frappe.enqueue(
 			"marketplace_integrations.services.order_return_refund.run_refund_submitted_job",
 			queue="short",
@@ -289,7 +479,7 @@ def on_refund_submit(doc, method=None):
 			deduplicate=True,
 			enqueue_after_commit=True,
 			payment_entry=doc.name,
-			sales_order=doc.reference_no,
+			sales_order=sales_order,
 		)
 	except Exception:
 		frappe.log_error(
@@ -312,7 +502,9 @@ def on_refund_trash(doc, method=None):
 		if not row or not _inspected(row):
 			return
 		frappe.db.set_value("Delivery Note", note, DECLINED, 1, update_modified=False)
-		queue_settle(doc.reference_no)
+		sales_order = order_of_refund(doc)
+		if sales_order:
+			queue_settle(sales_order)
 	except Exception:
 		frappe.log_error(
 			title="Dismissing the refund of a return failed", message=f"{doc.name}\n{frappe.get_traceback()}"
@@ -385,8 +577,15 @@ def settle_returned_order(sales_order):
 		return False
 	if any(refund.docstatus == 0 for refund in marker_refunds(sales_order)):
 		return False
-	freed = free_remaining_advance(sales_order) if abs(flt(row.advance_paid)) > _TOLERANCE else []
-	book_unrefunded(sales_order, freed)
+	# An invoiced order (case B) has no amount-not-refunded rule: the invoice already holds the revenue.
+	if _has_submitted_invoice(sales_order):
+		# A submitted return note without a Credit Note leaves the order open (the Comment on the order says why).
+		for note in order_return_inspection.counted_return_notes(sales_order):
+			if frappe.db.get_value("Delivery Note", note, "docstatus") == 1 and not credit_note_of(note):
+				return False
+	else:
+		freed = free_remaining_advance(sales_order) if abs(flt(row.advance_paid)) > _TOLERANCE else []
+		book_unrefunded(sales_order, freed)
 	h2_shopify_seam(sales_order, closing=True)
 	frappe.get_doc("Sales Order", sales_order).update_status("Closed")
 	return True

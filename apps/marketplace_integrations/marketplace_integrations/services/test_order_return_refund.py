@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import frappe
 from erpnext.selling.doctype.sales_order.sales_order import make_delivery_note
-from erpnext.stock.doctype.delivery_note.delivery_note import make_sales_return
+from erpnext.stock.doctype.delivery_note.delivery_note import make_sales_invoice, make_sales_return
 from erpnext.stock.doctype.stock_entry.stock_entry_utils import make_stock_entry
 from frappe.tests import IntegrationTestCase
 from frappe.utils import flt
@@ -407,6 +407,240 @@ class IntegrationTestOrderReturnRefund(IntegrationTestCase):
 		self.assertEqual(self._status(), "Closed")
 		journal = order_return_refund.journal_of_order(self.sales_order)
 		self.assertEqual(flt(frappe.db.get_value("Journal Entry", journal, "total_debit")), 500)
+
+	# -- case B (#573): the order was invoiced, delivered, then returned ---------------------------------------------
+
+	def _invoiced(self, qty=5, paid=True):
+		"""A delivered order that is invoiced like the auto invoice does: the advance moves to the invoice. With
+		``paid=False`` the payment is cancelled first (cash on delivery: the invoice is outstanding)."""
+		self._delivered(qty)
+		if not paid:
+			for entry in order_refund.refund_entries(self.sales_order):
+				doc = frappe.get_doc("Payment Entry", entry)
+				doc.flags.ignore_permissions = True
+				doc.cancel()
+		invoice = make_sales_invoice(self.original)
+		invoice.set_advances()
+		invoice.insert()
+		invoice.submit()
+		self.invoice = invoice.name
+		return invoice
+
+	def _credit_note(self, note):
+		"""The Credit Note as the prod Server Script "Auto Invoice - On Delivery Note Submit" makes it: ERPNext's
+		``make_sales_invoice`` of the submitted return note, with ``return_against`` set to the original invoice."""
+		credit = make_sales_invoice(note.name)
+		credit.return_against = self.invoice
+		credit.insert()
+		credit.submit()
+		return credit
+
+	def _outstanding(self, invoice):
+		return flt(frappe.db.get_value("Sales Invoice", invoice, "outstanding_amount"))
+
+	def test_b_paid_invoice_drafts_a_refund_against_the_credit_note_and_accounts_submits_it(self):
+		self._invoiced(5)
+		note = self._submit(self._return_note(3))
+		credit = self._credit_note(note)
+		self.assertEqual((self._outstanding(credit.name), self._outstanding(self.invoice)), (-300, 0))
+		self._process(note)
+
+		name = self._draft_of(note)
+		self.assertTrue(name)
+		pay = frappe.get_doc("Payment Entry", name)
+		self.assertEqual((pay.docstatus, pay.payment_type, flt(pay.paid_amount)), (0, "Pay", 300))
+		self.assertFalse(pay.reference_no)
+		self.assertEqual(pay.mode_of_payment, self.mode.name)
+		self.assertEqual(pay.paid_from, self.cash)
+		self.assertEqual(pay.get("custom_return_delivery_note"), note.name)
+		self.assertEqual(
+			[(r.reference_name, flt(r.allocated_amount)) for r in pay.references], [(credit.name, -300)]
+		)
+		self.assertIn(note.name, pay.remarks)
+		self.assertTrue(frappe.db.exists("ToDo", {"reference_type": "Payment Entry", "reference_name": name}))
+		self.assertFalse(order_refund.is_refund_entry(pay))
+		self.assertEqual(order_return_refund.order_of_refund(pay), self.sales_order)
+		self.assertEqual([r.name for r in order_return_refund.marker_refunds(self.sales_order)], [name])
+		self.assertEqual(self._pill_b(), "refund_waiting")
+		# a second run makes no second draft and no Comment
+		self._process(note)
+		self.assertEqual(len(order_return_refund.marker_refunds(self.sales_order)), 1)
+
+		with commits_held_back():
+			self._submit_refund(name)
+		self.assertEqual(self._outstanding(credit.name), 0)
+		self.assertEqual(self._pill_b(), "refunded")
+
+	def _pill_b(self):
+		order = frappe.get_doc("Sales Order", self.sales_order)
+		statuses = order_list_status._refund_docstatuses_by_order([self.sales_order]).get(
+			self.sales_order, ()
+		)
+		return order_list_status.payment_kind(order, 0, statuses)
+
+	def test_b_an_invoice_that_is_not_paid_makes_no_draft_and_no_comment(self):
+		self._invoiced(5, paid=False)
+		self.assertEqual(self._outstanding(self.invoice), 500)
+		note = self._submit(self._return_note(3))
+		credit = self._credit_note(note)
+		self.assertEqual(self._outstanding(credit.name), -300)
+		self._process(note)
+		self.assertIsNone(self._draft_of(note))
+		self.assertFalse(
+			frappe.db.exists("Comment", {"reference_name": self.sales_order, "comment_type": "Comment"})
+		)
+
+	def test_b_no_credit_note_comments_asks_accounts_and_keeps_the_order_open(self):
+		self._invoiced(5)
+		note = self._submit(self._return_note(5))
+		self._process(note)
+		self.assertIsNone(self._draft_of(note))
+		text = f"No Credit Note was made for return {note.name}. Make it, then refund by hand."
+		self.assertTrue(
+			frappe.db.exists(
+				"Comment", {"reference_name": self.sales_order, "comment_type": "Comment", "content": text}
+			)
+		)
+		self.assertTrue(
+			frappe.db.exists(
+				"ToDo",
+				{
+					"reference_type": "Sales Order",
+					"reference_name": self.sales_order,
+					"allocated_to": self.accountant,
+				},
+			)
+		)
+		self.assertNotEqual(self._status(), "Closed")
+		self.assertFalse(self._settle())
+		self._process(note)  # a second run adds no second Comment
+		self.assertEqual(
+			frappe.db.count("Comment", {"reference_name": self.sales_order, "comment_type": "Comment"}), 1
+		)
+
+	def test_b_a_payment_without_a_mode_still_gets_a_draft(self):
+		self._delivered(5)
+		for entry in order_refund.refund_entries(self.sales_order):
+			frappe.db.set_value("Payment Entry", entry, "mode_of_payment", None)
+		invoice = make_sales_invoice(self.original)
+		invoice.set_advances()
+		invoice.insert()
+		invoice.submit()
+		self.invoice = invoice.name
+		note = self._submit(self._return_note(3))
+		self._credit_note(note)
+		self._process(note)
+		name = self._draft_of(note)
+		self.assertTrue(name)
+		pay = frappe.get_doc("Payment Entry", name)
+		self.assertFalse(pay.mode_of_payment)
+		self.assertEqual(flt(pay.paid_amount), 300)
+
+	def test_b_a_bank_account_gets_the_credit_note_as_reference_so_the_draft_is_valid(self):
+		bank = frappe.get_all(
+			"Account",
+			filters={"company": self.company, "is_group": 0, "disabled": 0, "account_type": "Bank"},
+			pluck="name",
+			limit=1,
+		)
+		if not bank:
+			self.skipTest("the test company has no Bank account")
+		self.mode.reload()
+		self.mode.accounts[0].default_account = bank[0]
+		self.mode.save()
+		self._invoiced(5)
+		note = self._submit(self._return_note(3))
+		credit = self._credit_note(note)
+		self._process(note)
+		pay = frappe.get_doc("Payment Entry", self._draft_of(note))
+		self.assertEqual((pay.paid_from, pay.reference_no), (bank[0], credit.name))
+		self.assertFalse(order_refund.is_refund_entry(pay))
+
+	def test_b_two_returns_make_two_drafts_each_capped_by_its_credit_note(self):
+		self._invoiced(5)
+		first = self._submit(self._return_note(2))
+		self._credit_note(first)
+		second = self._submit(self._return_note(1))
+		self._credit_note(second)
+		self._process(first)
+		self._process(second)
+		amounts = sorted(
+			flt(frappe.db.get_value("Payment Entry", self._draft_of(note), "paid_amount"))
+			for note in (first, second)
+		)
+		self.assertEqual(amounts, [100, 200])
+		self.assertEqual(len(order_return_refund.marker_refunds(self.sales_order)), 2)
+		self.assertFalse(self._settle())  # drafts wait
+
+	def test_b_the_refund_is_capped_by_what_was_paid(self):
+		self._invoiced(5)
+		note = self._submit(self._return_note(3))
+		credit = self._credit_note(note)
+		# the customer paid 100 only: the invoice is 400 outstanding
+		frappe.db.set_value("Sales Invoice", self.invoice, "outstanding_amount", 400)
+		self._process(note)
+		self.assertEqual(flt(frappe.db.get_value("Payment Entry", self._draft_of(note), "paid_amount")), 100)
+		self.assertEqual(self._outstanding(credit.name), -300)
+
+	def test_b_everything_back_and_refunded_closes_the_order_and_calls_the_shopify_seam(self):
+		self._invoiced(5)
+		note = self._submit(self._return_note(5))
+		self._credit_note(note)
+		self._process(note)
+		name = self._draft_of(note)
+		self.assertEqual(flt(frappe.db.get_value("Payment Entry", name, "paid_amount")), 500)
+		self.assertNotEqual(self._status(), "Closed")
+		with commits_held_back():
+			self._submit_refund(name)
+		with commits_held_back(), patch.object(order_return_refund, "h2_shopify_seam") as seam:
+			order_return_refund.run_refund_submitted_job(name, self.sales_order)
+		self.assertEqual(seam.call_args_list[0].args, (self.sales_order,))
+		self.assertEqual(seam.call_args_list[0].kwargs, {"payment_entry": name})
+		self.assertEqual(seam.call_args_list[1].kwargs, {"closing": True})
+		self.assertEqual(self._status(), "Closed")
+		self.assertIsNone(order_return_refund.journal_of_order(self.sales_order))
+		self.assertFalse(self._settle())
+
+	def test_b_deleting_the_draft_declines_it_and_settle_closes_without_a_journal(self):
+		self._invoiced(5)
+		self._set_treatment("Income", self.income)
+		note = self._submit(self._return_note(5))
+		self._credit_note(note)
+		self._process(note)
+		with commits_held_back(), as_user(self.accountant):
+			frappe.delete_doc("Payment Entry", self._draft_of(note))
+		self.assertEqual(frappe.db.get_value("Delivery Note", note.name, "custom_refund_declined"), 1)
+		self._process(note)
+		self.assertIsNone(self._draft_of(note))
+		self.assertTrue(self._settle() or self._status() == "Closed")
+		self.assertEqual(self._status(), "Closed")
+		self.assertIsNone(order_return_refund.journal_of_order(self.sales_order))
+
+	def test_b_the_submit_hook_queues_the_settle_job_for_the_order_of_the_note(self):
+		self._invoiced(5)
+		note = self._submit(self._return_note(3))
+		self._credit_note(note)
+		self._process(note)
+		name = self._draft_of(note)
+		with commits_held_back(), patch("frappe.enqueue") as enqueue:
+			self._submit_refund(name)
+		jobs = [call for call in enqueue.call_args_list if "run_refund_submitted_job" in str(call.args)]
+		self.assertEqual(len(jobs), 1)
+		self.assertEqual(jobs[0].kwargs["sales_order"], self.sales_order)
+
+	def test_b_cancelling_the_note_deletes_its_draft_refund(self):
+		self._invoiced(5)
+		note = self._submit(self._return_note(2))
+		credit = self._credit_note(note)
+		self._process(note)
+		name = self._draft_of(note)
+		self.assertTrue(name)
+		credit.reload()
+		credit.flags.ignore_permissions = True
+		credit.cancel()
+		with commits_held_back(), as_user(self.keeper):
+			frappe.get_doc("Delivery Note", note.name).cancel()
+		self.assertFalse(frappe.db.exists("Payment Entry", name))
 
 	def test_settling_twice_books_and_closes_once(self):
 		self._delivered(5)

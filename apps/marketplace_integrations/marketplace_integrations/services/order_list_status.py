@@ -269,21 +269,34 @@ def _returned_quantities(orders):
 
 
 def _refund_docstatuses_by_order(orders):
-	"""``{sales_order: [docstatus of each draft or submitted refund of returned goods]}`` (#572): one query for the
-	page. Read for orders the user may read only (the caller's ``get_list`` decided)."""
+	"""``{sales_order: [docstatus of each draft or submitted refund of returned goods]}`` (#572, #573): two queries for
+	the page, whatever its size (the refund's order is its marker note's order: a case B refund has no ``reference_no``).
+	Read for orders the user may read only (the caller's ``get_list`` decided)."""
 	result = {}
+	order_of_note = {
+		row.parent: row.against_sales_order
+		for row in frappe.get_all(
+			"Delivery Note Item",
+			filters={"against_sales_order": ["in", orders], "parenttype": "Delivery Note"},
+			fields=["parent", "against_sales_order"],
+			distinct=True,
+			limit_page_length=0,
+			parent_doctype="Delivery Note",
+		)
+	}
+	if not order_of_note:
+		return result
 	for row in frappe.get_all(
 		"Payment Entry",
 		filters={
 			"payment_type": "Pay",
-			"reference_no": ["in", orders],
 			"docstatus": ["in", [0, 1]],
-			"custom_return_delivery_note": ["is", "set"],
+			"custom_return_delivery_note": ["in", list(order_of_note)],
 		},
-		fields=["reference_no", "docstatus"],
+		fields=["custom_return_delivery_note", "docstatus"],
 		limit_page_length=0,
 	):
-		result.setdefault(row.reference_no, []).append(row.docstatus)
+		result.setdefault(order_of_note[row.custom_return_delivery_note], []).append(row.docstatus)
 	return result
 
 
