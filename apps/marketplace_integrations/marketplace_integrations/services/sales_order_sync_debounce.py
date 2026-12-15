@@ -168,6 +168,9 @@ def order_evidence_fingerprint(order):
 	per-line ``*_missing`` flags, since the snapshot builder reads all of them.
 	``shipping_lines`` is deliberately NOT hashed: a linked order's delivery date is frozen in its
 	stored snapshot, and unlinked orders read the latest stored row.
+	``customer_note`` is deliberately NOT hashed either: it is a Sales Order comment (#566, see
+	``services/customer_note.py``), never part of the snapshot, so a note-only change must not
+	bump the debounce or move the order out of Synced.
 	Deliberately excludes volatile fields (``last_platform_update_on``,
 	``latest_payload`` timestamps, ``modified``), and, for Noon, the zero-quantity
 	stale status-group rows the importer zeroes instead of deleting.

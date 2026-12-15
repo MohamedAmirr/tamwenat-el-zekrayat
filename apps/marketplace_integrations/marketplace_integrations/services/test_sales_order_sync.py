@@ -214,6 +214,8 @@ class IntegrationTestSalesOrderSync(IntegrationTestCase):
 		duties_total=0,
 		payment_terms=None,
 		received_on=None,
+		customer_note=None,
+		external_order_id=None,
 	):
 		if order_total is None:
 			order_total = flt(transaction_amount) + flt(shipping_total)
@@ -234,7 +236,8 @@ class IntegrationTestSalesOrderSync(IntegrationTestCase):
 		order = upsert_marketplace_order(
 			account.name,
 			{
-				"external_order_id": f"gid://shopify/Order/{self.suffix}-{frappe.generate_hash(length=4)}",
+				"external_order_id": external_order_id
+				or f"gid://shopify/Order/{self.suffix}-{frappe.generate_hash(length=4)}",
 				"processed_on": nowdate(),
 				"received_on": received_on,
 				"cancelled_at": cancelled_at,
@@ -243,6 +246,7 @@ class IntegrationTestSalesOrderSync(IntegrationTestCase):
 				"customer_first_name": customer_first_name,
 				"customer_last_name": customer_last_name,
 				"customer_phone_number": customer_phone_number,
+				"customer_note": customer_note,
 				"shipping_address": shipping_address,
 				"billing_address": billing_address,
 				"payment_transactions": payment_transactions,
@@ -3228,6 +3232,102 @@ class IntegrationTestSalesOrderSync(IntegrationTestCase):
 		self.assertTrue(result["ok"], result.get("error"))
 		self.assertEqual(sales_order.custom_marketplace_order, order.name)
 		self.assertEqual(sales_order.custom_marketplace_platform, "Shopify")
+
+	def test_shopify_first_sync_posts_the_customer_note_once_and_resync_adds_no_second(self):
+		"""#566: the first sync of a Shopify order with a note leaves exactly one Comment from Shopify
+		on the new Sales Order; syncing again adds none and the order stays Synced."""
+		account = self._make_shopify_account()
+		order, _mapping = self._make_shopify_order(account, customer_note="Call me first")
+
+		result = sync_sales_order(order.name)
+		self.assertTrue(result["ok"], result.get("error"))
+		sync_sales_order(order.name, "Manual Resync")
+
+		comments = frappe.get_all(
+			"Comment",
+			filters={
+				"reference_doctype": "Sales Order",
+				"reference_name": result["sales_order"],
+				"comment_type": "Comment",
+				"comment_by": "Shopify",
+			},
+			pluck="content",
+		)
+		self.assertEqual(len(comments), 1)
+		self.assertEqual(comments[0], "Customer note from Shopify: Call me first")
+		order.reload()
+		self.assertEqual(order.erpnext_sync_status, "Synced")
+		self.assertTrue(order.customer_note_comment_hash)
+
+	def test_shopify_note_only_change_keeps_the_order_synced_and_bumps_nothing(self):
+		"""#566: a really synced order is re-imported with only the note changed, through the same
+		fingerprint-and-bump step the scheduled import runs. Nothing moves; the control at the end
+		changes a real field and shows the same step does bump (so this test can fail)."""
+		from marketplace_integrations.services.sales_order_sync_debounce import (
+			bump_if_linked_order_changed,
+			linked_order_fingerprint,
+			order_evidence_fingerprint,
+		)
+
+		account = self._make_shopify_account()
+		order, _mapping = self._make_shopify_order(account, customer_note="First note")
+		result = sync_sales_order(order.name)
+		self.assertTrue(result["ok"], result.get("error"))
+		order.reload()
+		self.assertEqual(order.erpnext_sync_status, "Synced")
+		variant_gid = order.items[0].external_variant_id
+		hash_before = order.last_synced_hash
+		snapshot_before = order.last_synced_snapshot
+		current_hash_before = snapshot_hash(build_sales_order_snapshot(order))
+		fingerprint_before = order_evidence_fingerprint(order)
+		self.assertIsNone(order.sync_debounce_until)
+
+		def reimport(**overrides):
+			before = linked_order_fingerprint(account.name, order.external_order_id)
+			self.assertIsNotNone(before)
+			self._make_shopify_order(
+				account,
+				external_order_id=order.external_order_id,
+				variant_gid=variant_gid,
+				create_mapping=False,
+				**overrides,
+			)
+			return bump_if_linked_order_changed(order.name, before, "Scheduled Reconciliation")
+
+		self.assertFalse(reimport(customer_note="A different note"))
+
+		order.reload()
+		self.assertEqual(order.customer_note, "A different note")
+		self.assertEqual(order.erpnext_sync_status, "Synced")
+		self.assertEqual(order.last_synced_hash, hash_before)
+		self.assertEqual(order.last_synced_snapshot, snapshot_before)
+		self.assertEqual(snapshot_hash(build_sales_order_snapshot(order)), current_hash_before)
+		self.assertEqual(order_evidence_fingerprint(order), fingerprint_before)
+		self.assertIsNone(order.sync_debounce_until)
+
+		# Control: a real evidence change through the same step does bump the debounce.
+		self.assertTrue(reimport(customer_note="A different note", financial_status="PARTIALLY_REFUNDED"))
+		self.assertIsNotNone(frappe.db.get_value("Marketplace Order", order.name, "sync_debounce_until"))
+
+	def test_shopify_failed_first_sync_comment_does_not_change_the_sync_outcome(self):
+		account = self._make_shopify_account()
+		order, _mapping = self._make_shopify_order(account, customer_note="Call me first")
+
+		with patch(
+			"marketplace_integrations.services.customer_note.post_sales_order_comment",
+			side_effect=frappe.ValidationError("boom"),
+		):
+			result = sync_sales_order(order.name)
+
+		self.assertTrue(result["ok"], result.get("error"))
+		order.reload()
+		self.assertEqual(order.erpnext_sync_status, "Synced")
+		self.assertTrue(order.erpnext_sales_order)
+		self.assertFalse(order.customer_note_comment_hash)
+		self.assertTrue(
+			frappe.db.exists("Error Log", {"method": "Shopify customer note comment failed"})
+			or frappe.db.exists("Error Log", {"error": ["like", f"%{order.name}%boom%"]})
+		)
 
 	def test_shopify_sync_creates_no_accounting_or_stock_documents(self):
 		account = self._make_shopify_account()

@@ -60,6 +60,13 @@ class UnitTestShopifyOrderMapper(UnitTestCase):
 		self.assertEqual(result["items"][0]["current_quantity"], 2)
 		self.assertEqual(result["items"][0]["net_amount"], Decimal("36.50"))
 
+	def test_customer_note_is_stripped_and_blank_becomes_none(self):
+		self.assertEqual(normalize_order(self.order(note="  Call me \n"))["customer_note"], "Call me")
+		for blank in (None, "", "  \n\t "):
+			with self.subTest(blank=blank):
+				self.assertIsNone(normalize_order(self.order(note=blank))["customer_note"])
+		self.assertIsNone(normalize_order(self.order())["customer_note"])
+
 	def test_net_amount_ignores_discount_allocated_to_refunded_quantity(self):
 		# 3 ordered, 2 left after a refund: allocations still hold the discount of all 3 units
 		# (3.50 + 1.50), so the old formula gave 40.00 - 5.00 = 35.00; Shopify's line total is 36.50.
