@@ -93,11 +93,12 @@ def check_permissions():
 # ---------------------------------------------------------------------------
 
 
-def process_order(name, shipping_method=BOSTA):
+def process_order(name, shipping_method=BOSTA, add_customer_note=1):
 	"""One order: a result dict, never an exception. A failure rolls back whatever this order did since the
-	last commit; the previous orders are already committed."""
+	last commit; the previous orders are already committed. ``add_customer_note`` is set on a NEW note (#567);
+	a reused draft is left as it is."""
 	try:
-		return ship_order(name, shipping_method)
+		return ship_order(name, shipping_method, add_customer_note)
 	except Refused as refusal:
 		frappe.db.rollback()
 		return _result(name, SKIPPED, cstr(refusal), delivery_note=refusal.delivery_note)
@@ -106,7 +107,7 @@ def process_order(name, shipping_method=BOSTA):
 		return _result(name, FAILED, _failure_reason(exc, name))
 
 
-def ship_order(name, shipping_method=BOSTA):
+def ship_order(name, shipping_method=BOSTA, add_customer_note=1):
 	"""The steps in the module docstring. Raises ``Refused`` for an ineligible order; any other exception
 	leaves nothing behind (the caller rolls back everything since the commit below)."""
 	if shipping_method != BOSTA:
@@ -135,7 +136,7 @@ def ship_order(name, shipping_method=BOSTA):
 	else:
 		plan = payment_plan(order)
 		invoice, cod = plan["invoice"], plan["cod"]
-		note_name = _make_note(order, cod).name
+		note_name = _make_note(order, cod, add_customer_note).name
 	frappe.db.commit()  # releases the Sales Order lock before anything that may call out
 
 	result = {"delivery_note": note_name, "sales_invoice": invoice, "cod": cod}
@@ -525,7 +526,7 @@ def _set_draft_cod(note_name, cod):
 	note.save()
 
 
-def _make_note(order, cod):
+def _make_note(order, cod, add_customer_note=1):
 	"""The draft Delivery Note: ERPNext's mapper, transporter Bosta, the COD confirmed. The adapter's own
 	``guard_changes`` (run by ``insert``) applies the COD rule and limit; its ``validate`` hook runs the order guards and
 	the stock check of a new note (``NotDeliverable`` becomes a refusal: nothing is left behind). It is left a draft:
@@ -538,6 +539,8 @@ def _make_note(order, cod):
 	note.custom_cod_confirmed = 1
 	# The same amount ``computed_cod`` would give (both are ``payment_plan``); marked typed so it is kept as given.
 	note.set(bosta_shipment.TYPED_FIELD, 1)
+	# #567: customer_note.add_to_delivery_note (after_insert) comments the Shopify note when this is ticked.
+	note.custom_add_customer_note = 1 if cint(add_customer_note) else 0
 	note.flags.ignore_permissions = False
 	# This service requests the shipment itself, so the after_insert trigger of a new Bosta note must not.
 	note.flags[carrier_shipments.SKIP_AUTO_REQUEST_FLAG] = True

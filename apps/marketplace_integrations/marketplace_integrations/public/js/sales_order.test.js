@@ -30,6 +30,8 @@ function load({
 	can_create_delivery_note = true,
 	shipment_result = { status: "sent", delivery_note: "DN-1", message: "Creating at Bosta" },
 	note_statuses = ["Created"],
+	customer_note = { has_note: false, note: "" },
+	note_state_fails = false,
 	refund_plan = { returned: false, paid: 0, modes: [] },
 	marketplace_summary = { name: "MO-1", platform: "Shopify", reference: "#SHOP-1", erpnext_sync_status: "Syncing", erpnext_sales_order: "" },
 } = {}) {
@@ -48,6 +50,7 @@ function load({
 	const dialogs = [];
 	const handlers = {};
 	const shipment_calls = [];
+	const note_calls = [];
 	const routes = [];
 	const polls = [];
 	global.frappe = {
@@ -144,6 +147,10 @@ function load({
 				}
 				return Promise.resolve({ message: { queued: true } });
 			}
+			if (opts.method.endsWith("order_shipment.customer_note_state")) {
+				note_calls.push(opts);
+				return note_state_fails ? Promise.reject(new Error("boom")) : Promise.resolve({ message: customer_note });
+			}
 			if (opts.method.endsWith("order_shipment.create_shipment")) {
 				shipment_calls.push(opts);
 				return Promise.resolve({ message: shipment_result });
@@ -191,7 +198,7 @@ function load({
 	const path = require.resolve("./sales_order.js");
 	delete require.cache[path];
 	const module_exports = require(path);
-	return { plan_calls, choice_calls, shipment_calls, routes, polls, calls, edit_calls, marketplace_calls, noon_calls, oos_calls, invoice_calls, confirms, required, alerts, msgprints, dialogs, handlers, module_exports };
+	return { plan_calls, choice_calls, shipment_calls, note_calls, routes, polls, calls, edit_calls, marketplace_calls, noon_calls, oos_calls, invoice_calls, confirms, required, alerts, msgprints, dialogs, handlers, module_exports };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -1092,6 +1099,83 @@ test("clicking Create Shipment posts only the Sales Order name, then waits for C
 	assert.equal(polls.length, 2);
 	assert.equal(dialogs[0].hidden, true);
 	assert.deepEqual(routes, [["Form", "Delivery Note", "DN-1"]]);
+});
+
+// #567: an order with a Shopify customer note asks whether to add it to the new Delivery Note.
+test("an order without a note keeps the one-click flow: it asks once and sends no choice", async () => {
+	const { handlers, note_calls, shipment_calls, dialogs, module_exports } = load({
+		shopify_preview: { state: "not_applicable", changes: [], reasons: [] },
+	});
+	module_exports.SHIPMENT_TIMING.poll_ms = 1;
+	const frm = make_frm(shipment_doc());
+	await handlers["Sales Order"].refresh(frm);
+	await settle();
+	await shipment_button(frm).action();
+	await settle();
+	assert.equal(note_calls.length, 1);
+	assert.deepEqual(note_calls[0].args, { sales_order: "SAL-ORD-1" });
+	assert.equal(shipment_calls.length, 1);
+	assert.deepEqual(shipment_calls[0].args, { sales_order: "SAL-ORD-1" });
+	assert.equal(dialogs.filter((d) => d.config.title === "Create Shipment").length, 0);
+});
+
+test("an unreadable note state falls back to the one-click flow", async () => {
+	const { handlers, shipment_calls, module_exports } = load({
+		note_state_fails: true,
+		shopify_preview: { state: "not_applicable", changes: [], reasons: [] },
+	});
+	module_exports.SHIPMENT_TIMING.poll_ms = 1;
+	const frm = make_frm(shipment_doc());
+	await handlers["Sales Order"].refresh(frm);
+	await settle();
+	await shipment_button(frm).action();
+	await settle();
+	assert.equal(shipment_calls.length, 1);
+});
+
+test("an order with a note shows the escaped read-only note and a ticked checkbox before anything is created", async () => {
+	const note = "Call me <img src=x onerror=alert(1)>";
+	const { handlers, shipment_calls, dialogs } = load({
+		customer_note: { has_note: true, note },
+		shopify_preview: { state: "not_applicable", changes: [], reasons: [] },
+	});
+	const frm = make_frm(shipment_doc());
+	await handlers["Sales Order"].refresh(frm);
+	await settle();
+	await shipment_button(frm).action();
+	await settle();
+	assert.equal(shipment_calls.length, 0);
+	assert.equal(dialogs.length, 1);
+	const config = dialogs[0].config;
+	assert.equal(config.primary_action_label, "Create Shipment");
+	const html = config.fields.find((f) => f.fieldtype === "HTML").options;
+	assert.doesNotMatch(html, /<img/);
+	assert.match(html, /&lt;img src&#x3D;x onerror&#x3D;alert\(1\)&gt;/);
+	const check = config.fields.find((f) => f.fieldtype === "Check");
+	assert.equal(check.fieldname, "add_customer_note");
+	assert.equal(check.default, 1);
+	assert.equal(check.label, "Add the customer note to the Delivery Note as a comment");
+});
+
+test("the dialog sends the ticked or unticked choice with the create call", async () => {
+	for (const choice of [1, 0]) {
+		const { handlers, shipment_calls, dialogs, module_exports } = load({
+			customer_note: { has_note: true, note: "Ring twice" },
+			shopify_preview: { state: "not_applicable", changes: [], reasons: [] },
+		});
+		module_exports.SHIPMENT_TIMING.poll_ms = 1;
+		const frm = make_frm(shipment_doc());
+		await handlers["Sales Order"].refresh(frm);
+		await settle();
+		await shipment_button(frm).action();
+		await settle();
+		await dialogs[0].config.primary_action({ add_customer_note: choice });
+		await settle();
+		assert.equal(dialogs[0].hidden, true);
+		assert.equal(shipment_calls.length, 1);
+		assert.deepEqual(shipment_calls[0].args, { sales_order: "SAL-ORD-1", add_customer_note: choice });
+		assert.equal(shipment_calls[0].type, "POST");
+	}
 });
 
 test("a failed Bosta answer shows its escaped reason and opens the note", async () => {

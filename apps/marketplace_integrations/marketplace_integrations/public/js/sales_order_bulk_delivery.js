@@ -95,6 +95,13 @@
 					reqd: 1,
 				},
 				{
+					// #567: each new note whose order has a Shopify customer note gets it as a comment
+					fieldtype: "Check",
+					fieldname: "add_customer_note",
+					label: __("Add each order's customer note to its Delivery Note as a comment"),
+					default: 1,
+				},
+				{
 					fieldtype: "HTML",
 					fieldname: "help",
 					options: `<p class="text-muted">${esc(
@@ -105,19 +112,19 @@
 				},
 			],
 			primary_action_label: __("Create Delivery Notes"),
-			primary_action: (values) => submit(dialog, orders, values.shipping_method),
+			primary_action: (values) => submit(dialog, orders, values.shipping_method, values.add_customer_note ? 1 : 0),
 		});
 		dialog.show();
 		return dialog;
 	}
 
-	function submit(dialog, orders, shipping_method) {
+	function submit(dialog, orders, shipping_method, add_customer_note = 1) {
 		dialog.disable_primary_action();
 		return frappe
 			.call({
 				method: METHOD,
 				type: "POST",
-				args: { sales_orders: orders, shipping_method },
+				args: { sales_orders: orders, shipping_method, add_customer_note },
 				freeze: true,
 				freeze_message: __("Queuing..."),
 			})

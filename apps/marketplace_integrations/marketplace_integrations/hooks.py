@@ -241,7 +241,11 @@ doc_events = {
 		"validate": "marketplace_integrations.services.carrier_shipments.validate_delivery_note",
 		# One-step shipment: a NEW draft note of a carrier with REQUEST_ON_INSERT (Bosta) starts its shipment
 		# (a job queued after the commit). Other carriers and return notes are untouched.
-		"after_insert": "marketplace_integrations.services.carrier_shipments.request_shipment_on_insert",
+		# #567: the Shopify customer note is commented on a new note when custom_add_customer_note is ticked (never raises).
+		"after_insert": [
+			"marketplace_integrations.services.carrier_shipments.request_shipment_on_insert",
+			"marketplace_integrations.services.customer_note.add_to_delivery_note",
+		],
 		"before_submit": "marketplace_integrations.services.carrier_shipments.require_shipment_created",
 	},
 	"Sales Invoice": {**_RECHECK_EVENTS, **_PLATFORM_NAMING},
@@ -347,7 +351,7 @@ workflow_methods = [
 # no doc_events for the catalog doctypes; do not add one for them here. The
 # only doc_events are the #364 Marketplace Order re-check handlers, the #368 Noon Sales
 # Order Item row check (and the #500 Shopify one), the #391/#393 Delivery Note and Sales Order carrier handlers, the Sales Order cancel
-# cascade handlers (services/order_cancel_cascade.py), the #562 Returned flag handlers (services/order_returned.py) and the platform naming series before_naming hook above.
+# cascade handlers (services/order_cancel_cascade.py), the #562 Returned flag handlers (services/order_returned.py), the #567 customer note comment on a new Delivery Note (services/customer_note.py) and the platform naming series before_naming hook above.
 scheduler_events = {
 	# #367: the hourly jobs run at staggered minutes instead of all at :00, where
 	# Frappe's own hourly jobs also start; prod hit "(1040) Too many connections" there.
@@ -583,6 +587,7 @@ fixtures = [
 					"Delivery Note-custom_bosta_city",
 					"Delivery Note-custom_bosta_city_name",
 					"Delivery Note-custom_shipping_label",
+					"Delivery Note-custom_add_customer_note",
 					"Delivery Note-custom_last_sync_at",
 					"Delivery Note-custom_bosta_last_event_at",
 					"Delivery Note-custom_shipment_requested_by",

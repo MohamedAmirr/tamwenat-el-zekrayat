@@ -1322,10 +1322,10 @@ class IntegrationTestBulkDeliveryNotes(BostaFixtureMixin, IntegrationTestCase):
 		second = self._order(platform=None)
 		real = shipping.ship_order
 
-		def flaky(name, method):
+		def flaky(name, method, add_customer_note=1):
 			if name == first.name:
 				raise RuntimeError("boom")
-			return real(name, method)
+			return real(name, method, add_customer_note)
 
 		with (
 			patch.object(shipping, "ship_order", side_effect=flaky),
@@ -1401,7 +1401,25 @@ class IntegrationTestBulkDeliveryNotes(BostaFixtureMixin, IntegrationTestCase):
 
 		with patch.object(bulk, "queue_bulk", return_value={"queued": True, "count": 1}) as queue:
 			self.assertEqual(api.create_delivery_notes(["SO-1"], "Bosta"), {"queued": True, "count": 1})
-		queue.assert_called_once_with(["SO-1"], "Bosta")
+		# a missing value is 1, so an old cached script still adds the note (#567)
+		queue.assert_called_once_with(["SO-1"], "Bosta", 1)
+
+		with patch.object(bulk, "queue_bulk", return_value={"queued": True}) as queue:
+			api.create_delivery_notes(["SO-1"], "Bosta", "0")
+		queue.assert_called_once_with(["SO-1"], "Bosta", 0)
+
+	def test_the_choice_is_carried_into_the_job_and_every_order(self):
+		order = self._order()
+		bulk.queue_bulk([order.name], "Bosta", 0)
+		self.assertEqual(self.enqueue.call_args.kwargs["add_customer_note"], 0)
+
+		with (
+			patch.object(bulk, "process_order", return_value=shipping._result(order.name, bulk.SKIPPED, "x")) as one,
+			patch("frappe.publish_realtime"),
+			patch.object(bulk, "enqueue_create_notification"),
+		):
+			bulk.run_bulk([order.name], "Bosta", "Administrator", add_customer_note=0)
+		one.assert_called_once_with(order.name, "Bosta", 0)
 
 	# -- a staff user, not Administrator ----------------------------------------------------------
 
@@ -1468,3 +1486,228 @@ class IntegrationTestBulkDeliveryNotes(BostaFixtureMixin, IntegrationTestCase):
 		self.assertEqual(result["status"], bulk.SKIPPED, result)
 		self.assertIn("do not have permission to read", result["message"])
 		self.assertIsNone(self._note_of(order))
+
+
+class IntegrationTestCustomerNoteOnDeliveryNote(BostaFixtureMixin, IntegrationTestCase):
+	"""#567: the Shopify customer note as a comment on a new Delivery Note."""
+
+	NOTE = "Call me <img src=x onerror=alert(1)> before arriving"
+
+	def setUp(self):
+		super().setUp()
+		from marketplace_integrations.integrations.shopify.test_products import make_shopify_account
+
+		self.account = make_shopify_account(f"Note DN {self.suffix}")
+		self.marketplace_order = frappe.get_doc(
+			{
+				"doctype": "Marketplace Order",
+				"marketplace_account": self.account.name,
+				"platform": "Shopify",
+				"external_order_id": f"note-dn-{self.suffix}",
+				"customer_note": self.NOTE,
+			}
+		).insert()
+		frappe.db.commit()
+		self.addCleanup(self._remove_marketplace_fixtures)
+
+		def fill_city(doc):
+			values = {"custom_bosta_city": "EG-01", "custom_bosta_city_name": "Cairo"}
+			frappe.db.set_value("Delivery Note", doc.name, values, update_modified=False)
+			doc.update(values)
+			return True
+
+		patcher = patch.object(shipment, "autofill_city", side_effect=fill_city)
+		patcher.start()
+		self.addCleanup(patcher.stop)
+
+	def _remove_marketplace_fixtures(self):
+		frappe.set_user("Administrator")
+		frappe.delete_doc("Marketplace Order", self.marketplace_order.name, ignore_permissions=True, force=True)
+		frappe.delete_doc("Marketplace Account", self.account.name, ignore_permissions=True, force=True)
+		frappe.delete_doc("Shopify Connection", self.account.connection, ignore_permissions=True, force=True)
+		frappe.db.commit()
+
+	def _order(self, note=True):
+		order = self.make_order(rate=100)
+		values = {
+			"custom_marketplace_platform": "Shopify",
+			"shipping_address_name": self.address.name,
+			"contact_mobile": "01000000000",
+		}
+		if note:
+			values["custom_marketplace_order"] = self.marketplace_order.name
+		frappe.db.set_value("Sales Order", order.name, values)
+		frappe.db.commit()
+		return frappe.get_doc("Sales Order", order.name)
+
+	def _comments(self, note_name):
+		return frappe.get_all(
+			"Comment",
+			filters={
+				"reference_doctype": "Delivery Note",
+				"reference_name": note_name,
+				"comment_type": "Comment",
+				"comment_by": "Shopify",
+			},
+			pluck="content",
+		)
+
+	def test_the_field_is_ticked_by_default_and_is_in_the_field_order(self):
+		meta = frappe.get_meta("Delivery Note")
+		field = meta.get_field("custom_add_customer_note")
+		self.assertEqual(field.fieldtype, "Check")
+		self.assertEqual(str(field.default), "1")
+		self.assertTrue(field.no_copy)
+		self.assertEqual(field.depends_on, "eval:doc.__islocal && !doc.is_return")
+		setter = frappe.db.get_value(
+			"Property Setter", {"doc_type": "Delivery Note", "property": "field_order"}, "value"
+		)
+		order = frappe.parse_json(setter)
+		self.assertEqual(len(order), len(meta.fields))
+		self.assertEqual(len(order), len(set(order)))
+
+	def test_a_new_note_with_the_box_ticked_gets_one_escaped_comment_and_unticked_none(self):
+		order = self._order()
+		ticked = self.make_note(order, custom_add_customer_note=1)
+		comments = self._comments(ticked.name)
+		self.assertEqual(len(comments), 1)
+		self.assertTrue(comments[0].startswith("Customer note from Shopify: "))
+		self.assertNotIn("<img", comments[0])
+		self.assertIn("&lt;img", comments[0])
+
+		other = self._order()
+		unticked = self.make_note(other, custom_add_customer_note=0)
+		self.assertEqual(self._comments(unticked.name), [])
+
+	def test_an_order_without_a_note_or_a_return_note_gets_no_comment(self):
+		order = self._order(note=False)
+		note = self.make_note(order, custom_add_customer_note=1)
+		self.assertEqual(self._comments(note.name), [])
+
+		from marketplace_integrations.services import customer_note
+
+		returned = frappe._dict(
+			name="DN-RETURN",
+			is_return=1,
+			custom_add_customer_note=1,
+			items=[frappe._dict(against_sales_order=self._order().name)],
+		)
+		returned.add_comment = lambda *a, **k: self.fail("a return note must get no comment")
+		customer_note.add_to_delivery_note(returned)
+
+	def test_a_failure_is_logged_and_never_raised(self):
+		from marketplace_integrations.services import customer_note
+
+		order = self._order()
+		note = self.make_note(order, custom_add_customer_note=0)
+		note.custom_add_customer_note = 1
+		with (
+			patch("frappe.model.document.Document.add_comment", side_effect=RuntimeError("boom")),
+			patch("frappe.log_error") as log_error,
+		):
+			customer_note.add_to_delivery_note(note)
+		log_error.assert_called_once()
+		self.assertEqual(self._comments(note.name), [])
+
+	def test_the_one_step_action_carries_the_choice_and_a_reused_draft_gets_no_second_comment(self):
+		order = self._order()
+		result = shipping.process_order(order.name, add_customer_note=1)
+		self.assertEqual(result["status"], shipping.SENT, result)
+		self.assertEqual(len(self._comments(result["delivery_note"])), 1)
+
+		other = self._order()
+		result = shipping.process_order(other.name, add_customer_note=0)
+		self.assertEqual(result["status"], shipping.SENT, result)
+		self.assertEqual(self._comments(result["delivery_note"]), [])
+
+		# a draft the person made (comment from its own insert) is reused: still one comment
+		third = self._order()
+		draft = self.make_note(third, custom_add_customer_note=1)
+		self.assertEqual(len(self._comments(draft.name)), 1)
+		result = shipping.process_order(third.name, add_customer_note=1)
+		self.assertEqual(result["delivery_note"], draft.name)
+		self.assertEqual(len(self._comments(draft.name)), 1)
+
+	def test_a_refused_shipment_deletes_the_note_and_its_comment(self):
+		order = self._order()
+		started = frappe.utils.now_datetime()
+		with patch.object(
+			carrier_shipments, "request_create", side_effect=frappe.ValidationError("The receiver phone is missing.")
+		):
+			result = shipping.process_order(order.name, add_customer_note=1)
+		self.assertEqual(result["status"], shipping.FAILED)
+		self.assertIsNone(result["delivery_note"])
+		# delete_doc removes a document's Comments in a job queued after the commit; this class patches
+		# frappe.enqueue, so run that job here, as a worker would.
+		from frappe.model.delete_doc import delete_dynamic_links
+
+		for call in self.enqueue.call_args_list:
+			if call.args and call.args[0] == "frappe.model.delete_doc.delete_dynamic_links":
+				if call.kwargs["doctype"] == "Delivery Note":
+					delete_dynamic_links(call.kwargs["doctype"], call.kwargs["name"])
+		frappe.db.commit()  # tearDown rolls back first
+		left = frappe.get_all(
+			"Comment",
+			filters={
+				"reference_doctype": "Delivery Note",
+				"comment_by": "Shopify",
+				"creation": [">=", started],
+			},
+			fields=["name", "reference_name", "content", "creation"],
+		)
+		self.assertEqual(left, [], left)
+
+	def test_a_staff_user_without_marketplace_order_read_gets_the_comment(self):
+		email, _role = make_role_user(self, "Note Staff", STAFF_PERMISSIONS)
+		order = self._order()
+		frappe.set_user(email)
+		try:
+			self.assertFalse(frappe.has_permission("Marketplace Order", "read"))
+			result = shipping.process_order(order.name, add_customer_note=1)
+		finally:
+			frappe.set_user("Administrator")
+		self.assertEqual(result["status"], shipping.SENT, result)
+		self.assertEqual(
+			len(self._comments(result["delivery_note"])),
+			1,
+			frappe.get_all(
+				"Comment",
+				filters={"reference_doctype": "Delivery Note", "reference_name": result["delivery_note"]},
+				fields=["name", "creation", "comment_by", "comment_type", "owner"],
+			),
+		)
+
+	def test_customer_note_state_needs_read_on_the_sales_order(self):
+		from marketplace_integrations.api import order_shipment as api
+
+		email, _role = make_role_user(self, "Note Reader", {"Sales Order": ["read"]})
+		blind, _blind_role = make_role_user(self, "Note Blind", {"Customer": ["read"]})
+		order = self._order()
+		noteless = self._order(note=False)
+
+		frappe.set_user(email)
+		try:
+			state = api.customer_note_state(order.name)
+			self.assertEqual(state, {"has_note": True, "note": self.NOTE})
+			self.assertEqual(api.customer_note_state(noteless.name), {"has_note": False, "note": ""})
+		finally:
+			frappe.set_user("Administrator")
+
+		frappe.set_user(blind)
+		try:
+			with self.assertRaises(frappe.PermissionError):
+				api.customer_note_state(order.name)
+		finally:
+			frappe.set_user("Administrator")
+
+	def test_the_api_passes_the_choice_with_cint(self):
+		from marketplace_integrations.api import order_shipment as api
+
+		with (
+			patch.object(shipping, "check_permissions"),
+			patch.object(shipping, "process_order", return_value={"status": "sent"}) as one,
+		):
+			api.create_shipment("SO-1")
+			api.create_shipment("SO-1", "0")
+		self.assertEqual(one.call_args_list[0].kwargs, {"add_customer_note": 1})
+		self.assertEqual(one.call_args_list[1].kwargs, {"add_customer_note": 0})

@@ -2359,3 +2359,7 @@ Customer Note Comment Hash,بصمة تعليق ملاحظة العميل
 Internal (#566): sha256 of the customer note last posted as a Sales Order comment; the idempotency key (services/customer_note.py).,داخلي (#566): بصمة sha256 لآخر ملاحظة عميل نُشرت كتعليق على أمر البيع؛ وهي مفتاح منع التكرار (services/customer_note.py).
 Customer note from Shopify: {0},ملاحظة العميل من Shopify: {0}
 Customer note changed on Shopify: {0},تم تغيير ملاحظة العميل على Shopify: {0}
+Customer note,ملاحظة العميل
+Add the customer's order note as a comment,إضافة ملاحظة طلب العميل كتعليق
+Add the customer note to the Delivery Note as a comment,إضافة ملاحظة العميل إلى مذكرة التسليم كتعليق
+Add each order's customer note to its Delivery Note as a comment,إضافة ملاحظة كل طلب إلى مذكرة التسليم الخاصة به كتعليق
