@@ -194,6 +194,37 @@ class UnitTestPaymentKind(UnitTestCase):
 		self.assertEqual(service.payment_kind({**order, "per_billed": 50}, [100]), service.PAY_ON_DELIVERY)
 
 
+class UnitTestRefundPaymentKind(UnitTestCase):
+	"""A refund of returned goods (#572) decides the payment kind before every other rule."""
+
+	def test_a_waiting_draft_shows_refund_waiting_and_a_submitted_one_shows_refunded(self):
+		paid = {"grand_total": 100, "advance_paid": 100, "per_billed": 0}
+		self.assertEqual(service.payment_kind(paid, [], [0]), service.REFUND_WAITING)
+		self.assertEqual(service.payment_kind(paid, [], [1]), service.REFUNDED)
+		self.assertEqual(service.payment_kind(paid, [], []), service.PAID_IN_ADVANCE)
+
+	def test_a_draft_wins_over_a_submitted_one_and_over_the_marketplace_and_invoice_rules(self):
+		order = {"grand_total": 100, "advance_paid": 0, "per_billed": 100, "custom_marketplace_platform": "Noon"}
+		self.assertEqual(service.payment_kind(order, [0], [1, 0]), service.REFUND_WAITING)
+		self.assertEqual(service.payment_kind(order, [0], [1]), service.REFUNDED)
+
+
+class UnitTestReturnedStage(UnitTestCase):
+	"""``returned_stage``: the Returned flag and a partial return override the delivery stage (#571)."""
+
+	def test_the_flag_wins_over_any_stage(self):
+		for stage in (service.DELIVERED, service.PROBLEM, service.READY):
+			self.assertEqual(service.returned_stage(stage, 1, 0), service.RETURNED)
+
+	def test_a_partial_return_marks_a_delivered_or_problem_order(self):
+		for stage in (service.DELIVERED, service.PROBLEM, service.ATTEMPT_FAILED):
+			self.assertEqual(service.returned_stage(stage, 0, 2), service.PARTLY_RETURNED)
+
+	def test_other_stages_and_no_return_are_unchanged(self):
+		self.assertEqual(service.returned_stage(service.READY, 0, 2), service.READY)
+		self.assertEqual(service.returned_stage(service.DELIVERED, 0, 0), service.DELIVERED)
+
+
 class UnitTestGetStatesMocked(UnitTestCase):
 	def test_an_empty_request_makes_no_query(self):
 		with patch.object(service.frappe, "get_list") as get_list:
@@ -215,11 +246,32 @@ class UnitTestGetStatesMocked(UnitTestCase):
 			patch.object(service, "_order_quantities", return_value={"SO-1": 1}) as quantities,
 			patch.object(service, "_notes_by_order", return_value={"SO-1": ([service.READY], 1)}) as notes,
 			patch.object(service, "_invoice_outstanding_by_order", return_value={}) as invoices,
+			patch.object(service, "_returned_quantities", return_value={}) as returned,
+			patch.object(service, "_refund_docstatuses_by_order", return_value={}) as refunds,
 		):
 			result = service.get_states(["SO-1", "SO-2", "SO-1"])
 		self.assertEqual(result, {"SO-1": {"stage": service.READY, "payment": service.PAID_IN_ADVANCE}})
-		for mocked in (quantities, notes, invoices):
+		for mocked in (quantities, notes, invoices, returned, refunds):
 			mocked.assert_called_once_with(["SO-1"])
+
+	def test_a_refund_of_returned_goods_changes_the_payment_of_its_order_only(self):
+		orders = [
+			frappe._dict(
+				name=name, grand_total=100, rounded_total=0, advance_paid=100, per_delivered=0, per_billed=0
+			)
+			for name in ("SO-1", "SO-2")
+		]
+		with (
+			patch.object(service.frappe, "get_list", return_value=orders),
+			patch.object(service, "_order_quantities", return_value={}),
+			patch.object(service, "_notes_by_order", return_value={}),
+			patch.object(service, "_invoice_outstanding_by_order", return_value={}),
+			patch.object(service, "_returned_quantities", return_value={}),
+			patch.object(service, "_refund_docstatuses_by_order", return_value={"SO-1": [0], "SO-2": [1]}),
+		):
+			result = service.get_states(["SO-1", "SO-2"])
+		self.assertEqual(result["SO-1"]["payment"], service.REFUND_WAITING)
+		self.assertEqual(result["SO-2"]["payment"], service.REFUNDED)
 
 	def test_the_endpoint_accepts_a_json_list_and_refuses_anything_else(self):
 		with (

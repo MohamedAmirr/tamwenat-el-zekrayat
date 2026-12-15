@@ -34,12 +34,19 @@ DELIVERED = "delivered"
 PROBLEM = "problem"
 ATTEMPT_FAILED = "attempt_failed"
 PROBLEM_STAGES = (PROBLEM, ATTEMPT_FAILED)
+#: #571: goods came back. ``returned`` = the order's Returned flag; ``partly_returned`` = some returned or damaged quantity.
+RETURNED = "returned"
+PARTLY_RETURNED = "partly_returned"
 
 PAID_IN_ADVANCE = "advance"
 PAID_BY_INVOICE = "invoice"
 PAID_BY_MARKETPLACE = "marketplace"
 PARTIALLY_PAID = "partially_paid"
 PAY_ON_DELIVERY = "cod"
+#: #572: the refund of returned goods (a Payment Entry marked with the return note): a draft waits for Accounts, or it
+#: was submitted. Decided before every other payment rule.
+REFUND_WAITING = "refund_waiting"
+REFUNDED = "refunded"
 
 #: Platforms whose marketplace collects the customer's money (decided 2026-11-10): their orders are paid.
 MARKETPLACE_COLLECTS = ("Talabat", "Noon")
@@ -95,10 +102,24 @@ def combine_stages(note_stages, per_delivered, covered_qty=None, order_qty=None)
 	return min(live, key=_RANK.__getitem__)
 
 
-def payment_kind(order, invoice_outstanding):
+def returned_stage(stage, returned_flag, returned_qty):
+	"""The stage once returns are taken into account (#571). An order whose Returned flag is set is ``returned``,
+	whatever its notes say (a Bosta-returned note would otherwise show "Delivery problem" for ever). An order with some
+	returned or damaged quantity is ``partly_returned`` when its stage is a problem or Delivered; a note still being
+	prepared or on the way again (a re-delivery) keeps its own stage."""
+	if int(flt(returned_flag)) == 1:
+		return RETURNED
+	if flt(returned_qty) > _QTY_TOLERANCE and stage in (*PROBLEM_STAGES, DELIVERED):
+		return PARTLY_RETURNED
+	return stage
+
+
+def payment_kind(order, invoice_outstanding, refund_docstatuses=()):
 	"""``order``: custom_marketplace_platform, grand_total, rounded_total, advance_paid, per_billed.
-	``invoice_outstanding``: the outstanding amounts of the order's submitted, non-return Sales Invoices. Paid by
-	the marketplace for a platform that collects the money (``MARKETPLACE_COLLECTS``); else paid in advance when
+	``invoice_outstanding``: the outstanding amounts of the order's submitted, non-return Sales Invoices.
+	``refund_docstatuses``: the docstatus of each refund of returned goods of the order (#572): a draft means
+	``refund_waiting``, else a submitted one means ``refunded``; both come before every rule below.
+	Paid by the marketplace for a platform that collects the money (``MARKETPLACE_COLLECTS``); else paid in advance when
 	the advance covers the total (the rounded total when there is one: ERPNext asks for that amount); paid by
 	invoice when the order is fully billed by a submitted invoice; partially paid when some advance is in but less
 	than the total (a shipping change of Shopify raises the total after the customer paid, #534); otherwise pay on
@@ -109,6 +130,10 @@ def payment_kind(order, invoice_outstanding):
 	invoiced when delivered while the carrier still holds the cash, so the outstanding amount cannot mean "unpaid".
 	When Option A is built, bring the check back: ``all(flt(amount) <= _TOLERANCE for amount in
 	invoice_outstanding)`` (the outstanding amounts are still fetched and passed in for that)."""
+	if 0 in refund_docstatuses:
+		return REFUND_WAITING
+	if 1 in refund_docstatuses:
+		return REFUNDED
 	if order.get("custom_marketplace_platform") in MARKETPLACE_COLLECTS:
 		return PAID_BY_MARKETPLACE
 	total = flt(order.get("rounded_total")) or flt(order.get("grand_total"))
@@ -151,6 +176,7 @@ def get_states(names):
 			"advance_paid",
 			"per_delivered",
 			"per_billed",
+			"custom_returned",
 		],
 		limit_page_length=0,
 	)
@@ -162,12 +188,17 @@ def get_states(names):
 	order_qty = _order_quantities(allowed)
 	notes_of = _notes_by_order(allowed)
 	outstanding_of = _invoice_outstanding_by_order(allowed)
+	returned_of = _returned_quantities(allowed)
+	refunds_of = _refund_docstatuses_by_order(allowed)
 	result = {}
 	for order in orders:
 		stages, covered = notes_of.get(order.name, ([], 0))
+		stage = combine_stages(stages, order.per_delivered, covered, order_qty.get(order.name))
 		result[order.name] = {
-			"stage": combine_stages(stages, order.per_delivered, covered, order_qty.get(order.name)),
-			"payment": payment_kind(order, outstanding_of.get(order.name, [])),
+			"stage": returned_stage(stage, order.get("custom_returned"), returned_of.get(order.name, 0)),
+			"payment": payment_kind(
+				order, outstanding_of.get(order.name, []), refunds_of.get(order.name, ())
+			),
 		}
 		if result[order.name]["payment"] == PARTIALLY_PAID:
 			result[order.name]["owed"] = amount_owed(order, outstanding_of.get(order.name, []))
@@ -186,6 +217,87 @@ def _order_quantities(orders):
 	):
 		totals[row.parent] = totals.get(row.parent, 0) + flt(row.qty)
 	return totals
+
+
+def _returned_quantities(orders):
+	"""``{sales_order: returned quantity}``: the returned quantity ERPNext keeps on the order's rows (submitted return
+	notes) plus the damaged or missing quantity of its inspected return notes (submitted, or a draft closed as fully
+	damaged, #571). A fixed number of queries for the whole page."""
+	totals = {}
+	for row in frappe.get_all(
+		"Sales Order Item",
+		filters={"parent": ["in", orders], "parenttype": "Sales Order"},
+		fields=["parent", "returned_qty"],
+		limit_page_length=0,
+		parent_doctype="Sales Order",
+	):
+		totals[row.parent] = totals.get(row.parent, 0) + flt(row.returned_qty)
+	links = frappe.get_all(
+		"Delivery Note Item",
+		filters={"against_sales_order": ["in", orders], "parenttype": "Delivery Note", "docstatus": ["<", 2]},
+		fields=["against_sales_order", "parent"],
+		distinct=True,
+		limit_page_length=0,
+		parent_doctype="Delivery Note",
+	)
+	if not links:
+		return totals
+	counted = {
+		row.name
+		for row in frappe.get_all(
+			"Delivery Note",
+			filters={"name": ["in", list({link.parent for link in links})], "is_return": 1, "docstatus": ["<", 2]},
+			fields=["name", "docstatus", "custom_inspection_closed"],
+			limit_page_length=0,
+		)
+		if row.docstatus == 1 or row.custom_inspection_closed
+	}
+	if not counted:
+		return totals
+	order_of = {link.parent: link.against_sales_order for link in links}
+	for row in frappe.get_all(
+		"Returned Damaged Item",
+		filters={"parent": ["in", list(counted)], "parenttype": "Delivery Note"},
+		fields=["parent", "damaged_qty"],
+		limit_page_length=0,
+		parent_doctype="Delivery Note",
+	):
+		order = order_of.get(row.parent)
+		if order:
+			totals[order] = totals.get(order, 0) + flt(row.damaged_qty)
+	return totals
+
+
+def _refund_docstatuses_by_order(orders):
+	"""``{sales_order: [docstatus of each draft or submitted refund of returned goods]}`` (#572, #573): two queries for
+	the page, whatever its size (the refund's order is its marker note's order: a case B refund has no ``reference_no``).
+	Read for orders the user may read only (the caller's ``get_list`` decided)."""
+	result = {}
+	order_of_note = {
+		row.parent: row.against_sales_order
+		for row in frappe.get_all(
+			"Delivery Note Item",
+			filters={"against_sales_order": ["in", orders], "parenttype": "Delivery Note"},
+			fields=["parent", "against_sales_order"],
+			distinct=True,
+			limit_page_length=0,
+			parent_doctype="Delivery Note",
+		)
+	}
+	if not order_of_note:
+		return result
+	for row in frappe.get_all(
+		"Payment Entry",
+		filters={
+			"payment_type": "Pay",
+			"docstatus": ["in", [0, 1]],
+			"custom_return_delivery_note": ["in", list(order_of_note)],
+		},
+		fields=["custom_return_delivery_note", "docstatus"],
+		limit_page_length=0,
+	):
+		result.setdefault(order_of_note[row.custom_return_delivery_note], []).append(row.docstatus)
+	return result
 
 
 def _notes_by_order(orders):

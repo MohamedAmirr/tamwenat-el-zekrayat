@@ -125,6 +125,75 @@ def return_fee_account_problem(account_name, company):
 	return None
 
 
+def damaged_goods_account_problem(account_name, company):
+	"""Why ``account_name`` cannot carry the cost of damaged or missing returned goods (#571), or None when it can.
+	Same checks as ``return_fee_account_problem`` but an Expense account. Shared by Marketplace Account validation and
+	the booking of the loss (the account can change after the Marketplace Account was saved)."""
+	values = frappe.db.get_value(
+		"Account", account_name, ["company", "is_group", "disabled", "root_type"], as_dict=True
+	)
+	if not values:
+		return _("Damaged Goods Expense Account {0} does not exist.").format(account_name)
+	if not company:
+		return _("Set the ERPNext Company before choosing the Damaged Goods Expense Account.")
+	if values.company != company:
+		return _("Damaged Goods Expense Account {0} does not belong to Company {1}.").format(
+			account_name, company
+		)
+	if values.is_group:
+		return _("Damaged Goods Expense Account {0} is a group account; choose a leaf account.").format(
+			account_name
+		)
+	if values.disabled:
+		return _("Damaged Goods Expense Account {0} is disabled.").format(account_name)
+	if values.root_type != "Expense":
+		return _("Damaged Goods Expense Account {0} must be an Expense account.").format(account_name)
+	return None
+
+
+LEAVE_AS_CREDIT = "Leave as customer credit"
+BOOK_AS_INCOME = "Income"
+BOOK_AS_CARRIER_RECEIVABLE = "Receivable from carrier"
+
+
+def unrefunded_account_problem(account_name, company, treatment):
+	"""Why ``account_name`` cannot receive the amount of a returned order's payment that is not refunded (#572), or None
+	when it can. A usable leaf account of the Company: an Income account for "Income"; an Asset account that is not a
+	Receivable or Payable account for "Receivable from carrier" (no party is set on that line). Shared by Marketplace
+	Account validation and the booking in ``order_return_refund.settle_returned_order`` (the account can change after the
+	Marketplace Account was saved)."""
+	values = frappe.db.get_value(
+		"Account",
+		account_name,
+		["company", "is_group", "disabled", "root_type", "account_type"],
+		as_dict=True,
+	)
+	if not values:
+		return _("Account for the amount not refunded {0} does not exist.").format(account_name)
+	if not company:
+		return _("Set the ERPNext Company before choosing the account for the amount not refunded.")
+	if values.company != company:
+		return _("Account for the amount not refunded {0} does not belong to Company {1}.").format(
+			account_name, company
+		)
+	if values.is_group:
+		return _("Account for the amount not refunded {0} is a group account; choose a leaf account.").format(
+			account_name
+		)
+	if values.disabled:
+		return _("Account for the amount not refunded {0} is disabled.").format(account_name)
+	if treatment == BOOK_AS_INCOME and values.root_type != "Income":
+		return _("Account for the amount not refunded {0} must be an Income account.").format(account_name)
+	if treatment == BOOK_AS_CARRIER_RECEIVABLE:
+		if values.root_type != "Asset":
+			return _("Account for the amount not refunded {0} must be an Asset account.").format(account_name)
+		if values.account_type in ("Receivable", "Payable"):
+			return _(
+				"Account for the amount not refunded {0} must not be a Receivable or Payable account."
+			).format(account_name)
+	return None
+
+
 def clearing_account_problem(account_name, company):
 	"""Why ``account_name`` cannot be the clearing account of a mirrored Shopify payment, or None when it can.
 
@@ -208,6 +277,8 @@ class MarketplaceAccount(Document):
 		self.validate_warehouse()
 		self.validate_shipping_account()
 		self.validate_return_fee_account()
+		self.validate_damaged_goods_account()
+		self.validate_unrefunded_account()
 		self.validate_payment_gateways()
 		self.validate_shipping_method_rules()
 		# validate_shopify_account() must run BEFORE validate_unique_account_identity():
@@ -306,6 +377,29 @@ class MarketplaceAccount(Document):
 		if self.platform != "Shopify" or not self.erpnext_return_fee_account:
 			return
 		problem = return_fee_account_problem(self.erpnext_return_fee_account, self.erpnext_company)
+		if problem:
+			frappe.throw(problem)
+
+	def validate_damaged_goods_account(self):
+		"""The Shopify damaged goods expense account must be a usable Expense account of this account's Company (see
+		``damaged_goods_account_problem()``)."""
+		if self.platform != "Shopify" or not self.erpnext_damaged_goods_account:
+			return
+		problem = damaged_goods_account_problem(self.erpnext_damaged_goods_account, self.erpnext_company)
+		if problem:
+			frappe.throw(problem)
+
+	def validate_unrefunded_account(self):
+		"""Shopify only. A treatment other than "Leave as customer credit" needs a usable account of this account's Company
+		(see ``unrefunded_account_problem()``)."""
+		if self.platform != "Shopify":
+			return
+		treatment = self.returned_unrefunded_treatment or LEAVE_AS_CREDIT
+		if treatment == LEAVE_AS_CREDIT:
+			return
+		if not self.erpnext_unrefunded_account:
+			frappe.throw(_("Set the account for the amount not refunded ({0}).").format(_(treatment)))
+		problem = unrefunded_account_problem(self.erpnext_unrefunded_account, self.erpnext_company, treatment)
 		if problem:
 			frappe.throw(problem)
 
