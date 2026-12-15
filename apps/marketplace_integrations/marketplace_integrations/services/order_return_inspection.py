@@ -393,12 +393,15 @@ def guard_delete(doc, method=None):
 
 def after_inspection(note):
 	"""What follows once a return note is inspected, whether it was submitted or closed as fully damaged. A submitted
-	note has already queued the Returned flag through its own hook; a closed draft queues it here. The refund and the
-	closing of the order (#572, #573) are started from this one function."""
+	note has already queued the Returned flag and its refund through their own Delivery Note hooks
+	(``order_returned.queue_recompute``, ``order_return_refund.on_submit``); a closed draft queues both here (a draft
+	that was just reopened queues only the flag: it is no longer inspected, so nothing is refunded)."""
 	if note.docstatus != 1:
-		from marketplace_integrations.services import order_returned
+		from marketplace_integrations.services import order_return_refund, order_returned
 
 		order_returned.queue_recompute(note)
+		if cint(note.get(CLOSED)):
+			order_return_refund.queue_note(note.name, frappe.session.user)
 
 
 # ---------------------------------------------------------------------------
@@ -470,8 +473,16 @@ def damaged_by_order_item(sales_order):
 
 
 def refund_blocker(doc):
-	"""Why the inspection cannot be reopened because a refund was made for the note (plain text), or ``None``. No
-	refund exists yet: #572 and #573 make them and fill this in."""
+	"""Why the inspection cannot be reopened because a refund was made for the note (plain text), or ``None``: a refund
+	Payment Entry (draft or submitted) that carries the note as its marker (``order_return_refund``). Reopening would
+	change what was refunded."""
+	from marketplace_integrations.services import order_return_refund
+
+	refund = order_return_refund.refund_of_note(doc.name)
+	if refund:
+		return _(
+			"Payment Entry {0} refunds this return. Delete the draft, or ask Accounts to cancel the refund, before reopening the inspection."
+		).format(refund)
 	return None
 
 

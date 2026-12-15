@@ -250,6 +250,24 @@ test("each stage and payment shows one plain pill with a colour and a hover line
 	}
 });
 
+test("a refund of returned goods shows its own payment pill, with a hover line and a legend row", async () => {
+	const { module_exports } = load();
+	const cases = [
+		["refund_waiting", "Refund waiting for Accounts", "orange"],
+		["refunded", "Refunded", "gray"],
+	];
+	for (const [payment, label, color] of cases) {
+		await load_page(module_exports, { "SO-1": { stage: "returned", payment } }, [row("SO-1")]);
+		const html = module_exports.format_payment("", {}, row("SO-1"));
+		assert.match(html, new RegExp(`>${label}<`));
+		assert.match(html, new RegExp(`data-theme="${color}"`));
+		assert.match(html, /title="[^"]{10,}\.[^"]*"/);
+	}
+	const legend = module_exports.legend_html("payment");
+	assert.match(legend, />Refund waiting for Accounts</);
+	assert.match(legend, />Refunded</);
+});
+
 test("a partly paid order shows the Partially paid pill and the amount still owed on hover", async () => {
 	const { module_exports } = load();
 	await load_page(module_exports, { "SO-1": { stage: "ready", payment: "partially_paid", owed: 25 } }, [row("SO-1", { currency: "EGP" })]);

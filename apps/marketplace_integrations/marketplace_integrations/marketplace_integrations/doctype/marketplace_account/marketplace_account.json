@@ -45,6 +45,8 @@
   "shopify_payment_gateways",
   "erpnext_return_fee_account",
   "erpnext_damaged_goods_account",
+  "returned_unrefunded_treatment",
+  "erpnext_unrefunded_account",
   "platform_status_tab",
   "outlet_status_section",
   "external_status",
@@ -366,6 +368,24 @@
    "options": "Account"
   },
   {
+   "default": "Leave as customer credit",
+   "depends_on": "eval:doc.platform==\"Shopify\"",
+   "description": "What happens to the part of a customer's payment that is not refunded when a returned order is closed (for example the price of damaged goods). Leave as customer credit does nothing: the rest stays as an unallocated payment and shows in Needs Attention as Payment Excess. Income and Receivable from carrier book it with one Journal Entry to the account below.",
+   "fieldname": "returned_unrefunded_treatment",
+   "fieldtype": "Select",
+   "label": "Amount Not Refunded",
+   "options": "Leave as customer credit\nIncome\nReceivable from carrier"
+  },
+  {
+   "depends_on": "eval:doc.platform==\"Shopify\" && doc.returned_unrefunded_treatment && doc.returned_unrefunded_treatment!=\"Leave as customer credit\"",
+   "description": "Income: an Income account. Receivable from carrier: an Asset account that is not a Receivable or Payable account. With Leave as customer credit nothing is booked.",
+   "fieldname": "erpnext_unrefunded_account",
+   "fieldtype": "Link",
+   "label": "Account for the amount not refunded",
+   "mandatory_depends_on": "eval:doc.platform==\"Shopify\" && doc.returned_unrefunded_treatment && doc.returned_unrefunded_treatment!=\"Leave as customer credit\"",
+   "options": "Account"
+  },
+  {
    "depends_on": "eval:doc.platform==\"Shopify\"",
    "description": "Maps each Shopify payment gateway (exact name) to the Mode of Payment and Clearing Account used for its mirrored Payment Entries.",
    "fieldname": "shopify_payment_gateways",
@@ -383,7 +403,7 @@
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-15 12:00:00.000000",
+ "modified": "2026-12-15 20:00:00.000000",
  "modified_by": "Administrator",
  "module": "Marketplace Integrations",
  "name": "Marketplace Account",

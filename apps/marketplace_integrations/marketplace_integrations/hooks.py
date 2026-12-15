@@ -229,6 +229,8 @@ doc_events = {
 			_RETURNED_HANDLER,
 			# #571: cancels the Journal Entry that booked the damaged goods of a return note.
 			"marketplace_integrations.services.order_return_inspection.on_cancel",
+			# #572: deletes the draft refund of a cancelled return note (a Comment when it is already submitted).
+			"marketplace_integrations.services.order_return_refund.on_cancel",
 		],
 		"on_submit": [
 			_RECHECK_HANDLER,
@@ -239,6 +241,8 @@ doc_events = {
 			_RETURNED_HANDLER,
 			# #571: books the damaged goods of a return note (a Journal Entry) in the submit's transaction.
 			"marketplace_integrations.services.order_return_inspection.on_submit",
+			# #572: queues the refund draft and the closing of the order of a return note (after the commit; never raises).
+			"marketplace_integrations.services.order_return_refund.on_submit",
 		],
 		# The guard comes first: it cancels the shipment of a draft before the delete, or refuses when it cannot.
 		# #571: the refusal to delete a return closed as fully damaged comes before it, so no carrier call is made first.
@@ -271,9 +275,15 @@ doc_events = {
 		# #563: a Cancel Order refund draft is made by a sales user; when Accounts submits it, the original Receive entries are
 		# freed and linked to it (services/order_refund.py). Only entries it made (is_refund_entry) are touched; a failure
 		# stops the submit.
-		"on_submit": [_RECHECK_HANDLER, "marketplace_integrations.services.order_refund.link_on_submit"],
+		"on_submit": [
+			_RECHECK_HANDLER,
+			"marketplace_integrations.services.order_refund.link_on_submit",
+			# #572: after a refund of returned goods is submitted, queue the closing of the order (after the commit).
+			"marketplace_integrations.services.order_return_refund.on_refund_submit",
+		],
 		"on_cancel": _RECHECK_HANDLER,
-		"on_trash": _RECHECK_HANDLER,
+		# #572: Accounts deleting the DRAFT refund of a return note marks the note and queues the closing of the order.
+		"on_trash": [_RECHECK_HANDLER, "marketplace_integrations.services.order_return_refund.on_refund_trash"],
 	},
 	# #368: Noon has no order update, so item rows of a submitted Noon Sales Order are locked. The check
 	# is on the rows because update_child_qty_rate changes them before it saves the parent.
@@ -618,6 +628,11 @@ fixtures = [
 					"Delivery Note-custom_inspection_closed",
 					"Delivery Note-custom_inspection_closed_on",
 					"Journal Entry-custom_return_delivery_note",
+						# #572: the refund of a return note (marker, freed payments), the amount not refunded, and a dismissed refund
+						"Delivery Note-custom_refund_declined",
+						"Payment Entry-custom_return_delivery_note",
+						"Payment Entry-custom_linked_payments",
+						"Journal Entry-custom_return_sales_order",
 					"Delivery Note-custom_last_integration_error",
 					"Delivery Note-custom_carrier_request_snapshot",
 					"Delivery Note-custom_noon_generate_awb",

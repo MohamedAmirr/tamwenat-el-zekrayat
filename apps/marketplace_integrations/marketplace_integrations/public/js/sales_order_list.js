@@ -149,6 +149,17 @@
 				color: "gray",
 				tip: __("Not paid yet. Next step: collect the payment when the parcel is delivered."),
 			},
+			// #572: the refund of returned goods (a Payment Entry made for the return note).
+			refund_waiting: {
+				label: __("Refund waiting for Accounts"),
+				color: "orange",
+				tip: __("Goods came back and a refund draft was made. Next step: Accounts submits the refund and pays the customer."),
+			},
+			refunded: {
+				label: __("Refunded"),
+				color: "gray",
+				tip: __("The customer was refunded for the returned goods. Nothing to collect."),
+			},
 		};
 	}
 

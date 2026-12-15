@@ -43,6 +43,10 @@ PAID_BY_INVOICE = "invoice"
 PAID_BY_MARKETPLACE = "marketplace"
 PARTIALLY_PAID = "partially_paid"
 PAY_ON_DELIVERY = "cod"
+#: #572: the refund of returned goods (a Payment Entry marked with the return note): a draft waits for Accounts, or it
+#: was submitted. Decided before every other payment rule.
+REFUND_WAITING = "refund_waiting"
+REFUNDED = "refunded"
 
 #: Platforms whose marketplace collects the customer's money (decided 2026-11-10): their orders are paid.
 MARKETPLACE_COLLECTS = ("Talabat", "Noon")
@@ -110,10 +114,12 @@ def returned_stage(stage, returned_flag, returned_qty):
 	return stage
 
 
-def payment_kind(order, invoice_outstanding):
+def payment_kind(order, invoice_outstanding, refund_docstatuses=()):
 	"""``order``: custom_marketplace_platform, grand_total, rounded_total, advance_paid, per_billed.
-	``invoice_outstanding``: the outstanding amounts of the order's submitted, non-return Sales Invoices. Paid by
-	the marketplace for a platform that collects the money (``MARKETPLACE_COLLECTS``); else paid in advance when
+	``invoice_outstanding``: the outstanding amounts of the order's submitted, non-return Sales Invoices.
+	``refund_docstatuses``: the docstatus of each refund of returned goods of the order (#572): a draft means
+	``refund_waiting``, else a submitted one means ``refunded``; both come before every rule below.
+	Paid by the marketplace for a platform that collects the money (``MARKETPLACE_COLLECTS``); else paid in advance when
 	the advance covers the total (the rounded total when there is one: ERPNext asks for that amount); paid by
 	invoice when the order is fully billed by a submitted invoice; partially paid when some advance is in but less
 	than the total (a shipping change of Shopify raises the total after the customer paid, #534); otherwise pay on
@@ -124,6 +130,10 @@ def payment_kind(order, invoice_outstanding):
 	invoiced when delivered while the carrier still holds the cash, so the outstanding amount cannot mean "unpaid".
 	When Option A is built, bring the check back: ``all(flt(amount) <= _TOLERANCE for amount in
 	invoice_outstanding)`` (the outstanding amounts are still fetched and passed in for that)."""
+	if 0 in refund_docstatuses:
+		return REFUND_WAITING
+	if 1 in refund_docstatuses:
+		return REFUNDED
 	if order.get("custom_marketplace_platform") in MARKETPLACE_COLLECTS:
 		return PAID_BY_MARKETPLACE
 	total = flt(order.get("rounded_total")) or flt(order.get("grand_total"))
@@ -179,13 +189,16 @@ def get_states(names):
 	notes_of = _notes_by_order(allowed)
 	outstanding_of = _invoice_outstanding_by_order(allowed)
 	returned_of = _returned_quantities(allowed)
+	refunds_of = _refund_docstatuses_by_order(allowed)
 	result = {}
 	for order in orders:
 		stages, covered = notes_of.get(order.name, ([], 0))
 		stage = combine_stages(stages, order.per_delivered, covered, order_qty.get(order.name))
 		result[order.name] = {
 			"stage": returned_stage(stage, order.get("custom_returned"), returned_of.get(order.name, 0)),
-			"payment": payment_kind(order, outstanding_of.get(order.name, [])),
+			"payment": payment_kind(
+				order, outstanding_of.get(order.name, []), refunds_of.get(order.name, ())
+			),
 		}
 		if result[order.name]["payment"] == PARTIALLY_PAID:
 			result[order.name]["owed"] = amount_owed(order, outstanding_of.get(order.name, []))
@@ -253,6 +266,25 @@ def _returned_quantities(orders):
 		if order:
 			totals[order] = totals.get(order, 0) + flt(row.damaged_qty)
 	return totals
+
+
+def _refund_docstatuses_by_order(orders):
+	"""``{sales_order: [docstatus of each draft or submitted refund of returned goods]}`` (#572): one query for the
+	page. Read for orders the user may read only (the caller's ``get_list`` decided)."""
+	result = {}
+	for row in frappe.get_all(
+		"Payment Entry",
+		filters={
+			"payment_type": "Pay",
+			"reference_no": ["in", orders],
+			"docstatus": ["in", [0, 1]],
+			"custom_return_delivery_note": ["is", "set"],
+		},
+		fields=["reference_no", "docstatus"],
+		limit_page_length=0,
+	):
+		result.setdefault(row.reference_no, []).append(row.docstatus)
+	return result
 
 
 def _notes_by_order(orders):

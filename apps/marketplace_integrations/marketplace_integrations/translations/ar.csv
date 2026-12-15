@@ -2406,3 +2406,36 @@ Some of the goods came back or were reported damaged. Next step: open the return
 The cost of one unit on the original Delivery Note.,تكلفة الوحدة الواحدة في مذكرة التسليم الأصلية.
 The request failed. Try again.,فشل الطلب. حاول مرة أخرى.
 Unit Cost,تكلفة الوحدة
+Account for the amount not refunded,حساب المبلغ غير المسترد
+"Account for the amount not refunded {0} does not belong to Company {1}.",الحساب {0} الخاص بالمبلغ غير المسترد لا يتبع الشركة {1}.
+Account for the amount not refunded {0} does not exist.,الحساب {0} الخاص بالمبلغ غير المسترد غير موجود.
+"Account for the amount not refunded {0} is a group account; choose a leaf account.",الحساب {0} الخاص بالمبلغ غير المسترد حساب مجموعة؛ اختر حسابا فرعيا.
+Account for the amount not refunded {0} is disabled.,الحساب {0} الخاص بالمبلغ غير المسترد معطل.
+Account for the amount not refunded {0} must be an Asset account.,يجب أن يكون الحساب {0} الخاص بالمبلغ غير المسترد حساب أصول.
+Account for the amount not refunded {0} must be an Income account.,يجب أن يكون الحساب {0} الخاص بالمبلغ غير المسترد حساب إيرادات.
+Account for the amount not refunded {0} must not be a Receivable or Payable account.,يجب ألا يكون الحساب {0} الخاص بالمبلغ غير المسترد حساب مدينين أو دائنين.
+"Accounts deleted the refund draft of this return. No new draft is made for it.",حذف قسم الحسابات مسودة الاسترداد لهذا المرتجع. لن تُنشأ مسودة جديدة له.
+Amount Not Refunded,المبلغ غير المسترد
+Amount of the payment of Sales Order {0} that was not refunded ({1}),مبلغ دفعة أمر البيع {0} الذي لم يُسترد ({1})
+"Goods came back and a refund draft was made. Next step: Accounts submits the refund and pays the customer.",عادت البضاعة وأُنشئت مسودة استرداد. الخطوة التالية: يعتمد قسم الحسابات الاسترداد ويدفع للعميل.
+"Income: an Income account. Receivable from carrier: an Asset account that is not a Receivable or Payable account. With Leave as customer credit nothing is booked.",الإيرادات: حساب إيرادات. مستحق من شركة الشحن: حساب أصول ليس حساب مدينين أو دائنين. مع ترك المبلغ رصيدا للعميل لا يُسجَّل شيء.
+Leave as customer credit,ترك المبلغ رصيدا للعميل
+"Payment Entry {0} refunds this return. Delete the draft, or ask Accounts to cancel the refund, before reopening the inspection.",قيد الدفع {0} يسترد هذا المرتجع. احذف المسودة أو اطلب من قسم الحسابات إلغاء الاسترداد قبل إعادة فتح الفحص.
+Payment Entry {0} was made by another party than the customer of this refund. Nothing was done.,قيد الدفع {0} أُنشئ لطرف غير عميل هذا الاسترداد. لم يتم أي إجراء.
+Payments Freed By This Refund,الدفعات التي حررها هذا الاسترداد
+Receivable from carrier,مستحق من شركة الشحن
+Refund Declined,تم رفض الاسترداد
+"Refund of returned goods of Sales Order {0} (return {1}), requested by {2}",استرداد بضاعة مرتجعة من أمر البيع {0} (المرتجع {1})، بطلب من {2}
+Refund return {0} by hand,استرد المرتجع {0} يدويا
+Refund waiting for Accounts,الاسترداد بانتظار قسم الحسابات
+Refunded,تم الاسترداد
+"Return {0} was cancelled but its refund {1} was already submitted. Accounts handles it.",أُلغي المرتجع {0} لكن استرداده {1} اعتُمد بالفعل. قسم الحسابات يتولى الأمر.
+Returned Sales Order,أمر البيع المرتجع
+Set the ERPNext Company before choosing the account for the amount not refunded.,حدد شركة ERPNext قبل اختيار حساب المبلغ غير المسترد.
+Set the account for the amount not refunded ({0}).,حدد حساب المبلغ غير المسترد ({0}).
+The Receive payments this refund freed from the Sales Order when it was submitted.,دفعات الاستلام التي حررها هذا الاسترداد من أمر البيع عند اعتماده.
+The amount of this order's payment that was not refunded.,مبلغ دفعة هذا الطلب الذي لم يُسترد.
+The customer was refunded for the returned goods. Nothing to collect.,رُدّ للعميل ثمن البضاعة المرتجعة. لا شيء للتحصيل.
+"The payments of Sales Order {0} changed after this refund was drafted, or the refund is more than the customer paid. Delete this draft or change its amount.",تغيّرت دفعات أمر البيع {0} بعد إعداد مسودة هذا الاسترداد، أو أن الاسترداد أكبر من المدفوع. احذف هذه المسودة أو غيّر مبلغها.
+The returned goods this refund pays back.,البضاعة المرتجعة التي يردّ هذا الاسترداد ثمنها.
+"What happens to the part of a customer's payment that is not refunded when a returned order is closed (for example the price of damaged goods). Leave as customer credit does nothing: the rest stays as an unallocated payment and shows in Needs Attention as Payment Excess. Income and Receivable from carrier book it with one Journal Entry to the account below.",ما يحدث للجزء غير المسترد من دفعة العميل عند إغلاق طلب مرتجع (مثل ثمن البضاعة التالفة). ترك المبلغ رصيدا للعميل لا يفعل شيئا: يبقى الباقي دفعة غير مخصصة ويظهر في تحتاج انتباها كزيادة في الدفع. الإيرادات والمستحق من شركة الشحن يسجلانه بقيد يومية واحد في الحساب أدناه.
