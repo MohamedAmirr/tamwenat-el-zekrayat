@@ -174,17 +174,30 @@ test("Create sends the selected names and the method, nothing else, then opens t
 	const { api, log } = load();
 	api.open_dialog(listview(["SO-1", "SO-2"]));
 	const options = log.dialogs[0];
-	await options.config.primary_action({ shipping_method: "Bosta" });
+	await options.config.primary_action({ shipping_method: "Bosta", add_customer_note: 1 });
 	assert.equal(log.calls.length, 1);
 	assert.equal(log.calls[0].method, "marketplace_integrations.api.bulk_delivery_notes.create_delivery_notes");
 	assert.equal(log.calls[0].type, "POST");
-	assert.deepEqual(log.calls[0].args, { sales_orders: ["SO-1", "SO-2"], shipping_method: "Bosta" });
+	assert.deepEqual(log.calls[0].args, { sales_orders: ["SO-1", "SO-2"], shipping_method: "Bosta", add_customer_note: 1 });
 	assert.ok(log.calls[0].freeze);
 	assert.ok(options.hidden);
 	const progress = log.dialogs[1];
 	assert.ok(progress.shown);
 	assert.match(progress.html, /Creating documents 0 of 2/);
 	assert.match(progress.html, /indicator-pill grey">Waiting/);
+});
+
+test("the customer note checkbox is ticked by default and its choice is sent with the request (#567)", async () => {
+	const { api, log } = load();
+	api.open_dialog(listview(["SO-1"]));
+	const field = log.dialogs[0].config.fields.find((f) => f.fieldname === "add_customer_note");
+	assert.equal(field.fieldtype, "Check");
+	assert.equal(field.default, 1);
+	assert.equal(field.label, "Add each order's customer note to its Delivery Note as a comment");
+	const fields = log.dialogs[0].config.fields.map((f) => f.fieldname);
+	assert.ok(fields.indexOf("add_customer_note") > fields.indexOf("shipping_method"));
+	await log.dialogs[0].config.primary_action({ shipping_method: "Bosta", add_customer_note: 0 });
+	assert.equal(log.calls[0].args.add_customer_note, 0);
 });
 
 test("a run that was not queued shows the server message and keeps the dialog", async () => {

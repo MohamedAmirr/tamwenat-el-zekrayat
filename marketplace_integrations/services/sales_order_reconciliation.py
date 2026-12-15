@@ -631,6 +631,20 @@ def _plan(previous, current, evidence, erp_state):
 
 	if cancelling:
 		if not _has_execution(erp_state):
+			if evidence.get("compensating_document_submitted"):
+				# The prepared return was submitted (#364).  ERPNext refuses to cancel a Sales Order
+				# that still has submitted Delivery Notes (the delivery and its return), so the
+				# cancelled order is closed instead; ``compensating_document_submitted`` also keeps
+				# the Closed order from being reopened (above). Checked before the advance: a paid
+				# returned order is closed (its refund is Cancel Order's, #563), not blocked.
+				return _result(
+					CLOSE_REMAINDER,
+					_(
+						"The returned goods were booked in ERPNext. ERPNext cannot cancel an order with "
+						"submitted delivery documents, so the Sales Order is closed."
+					),
+					changes,
+				)
 			if flt(erp_state.get("advance_paid")) > 0:
 				return _attention(
 					_(
@@ -639,19 +653,6 @@ def _plan(previous, current, evidence, erp_state):
 					),
 					changes,
 					reasons.ADVANCE_BLOCKS_CANCEL,
-				)
-			if evidence.get("compensating_document_submitted"):
-				# The prepared return was submitted (#364).  ERPNext refuses to cancel a Sales Order
-				# that still has submitted Delivery Notes (the delivery and its return), so the
-				# cancelled order is closed instead; ``compensating_document_submitted`` also keeps
-				# the Closed order from being reopened (above).
-				return _result(
-					CLOSE_REMAINDER,
-					_(
-						"The returned goods were booked in ERPNext. ERPNext cannot cancel an order with "
-						"submitted delivery documents, so the Sales Order is closed."
-					),
-					changes,
 				)
 			message = _("The marketplace order is fully cancelled before ERP execution.")
 			if evidence.get("cancelled_after_fulfillment"):

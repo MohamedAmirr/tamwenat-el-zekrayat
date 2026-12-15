@@ -1540,9 +1540,9 @@ Product Bundle {0}: component Item {1} needs a positive quantity.,حزمة ال�
 Marketplace Order {0} has no Sales Order yet.,طلب السوق {0} ليس له أمر بيع بعد.
 Sales Order {0} is not submitted.,أمر البيع {0} غير معتمد.
 Some handed-over units could not be added to the draft Delivery Note. Fix the product mapping or add them to a Delivery Note by hand.,تعذّرت إضافة بعض الوحدات المسلّمة إلى مسودة مذكرة التسليم. أصلح ربط المنتج أو أضفها إلى مذكرة تسليم يدويًا.
-"Items, quantities and rates of a Noon order cannot be changed in ERPNext because Noon has no order update. Use Mark as Out of Stock on an item row of the Sales Order, or cancel the Delivery Note, which stops at Awaiting Return until a Noon User or System Manager enters the returned quantities in Confirm Returned, and then amend it.",لا يمكن تغيير أصناف وكميات وأسعار طلب Noon في ERPNext لأن Noon لا تدعم تحديث الطلب. استخدم «وضع علامة نفاد من المخزون» على صف صنف في أمر البيع، أو ألغِ مذكرة التسليم (تتوقف عند «بانتظار الإرجاع» حتى يدخل مستخدم Noon أو مدير النظام الكميات المرتجعة في «تأكيد الإرجاع») ثم عدّلها.
+"Items, quantities and rates of a Noon order cannot be changed in ERPNext because Noon has no order update. Use Mark as Out of Stock on an item row of the Sales Order, or cancel the Delivery Note, which stops at Awaiting Return until a Noon User or System Manager confirms the goods are back with Confirm Returned, and then amend it.",لا يمكن تغيير أصناف وكميات وأسعار طلب Noon في ERPNext لأن Noon لا تدعم تحديث الطلب. استخدم «وضع علامة نفاد من المخزون» على صف صنف في أمر البيع، أو ألغِ مذكرة التسليم (تتوقف عند «بانتظار الإرجاع» حتى يؤكد مستخدم Noon أو مدير النظام عودة البضاعة من خلال «تأكيد الإرجاع») ثم عدّلها.
 Noon order items are locked,أصناف طلب Noon مقفلة
-"Items and quantities of a Noon order cannot be changed here. Use Mark as Out of Stock on an item row of this Sales Order, or cancel the Delivery Note, which stops at Awaiting Return until a Noon User or System Manager enters the returned quantities in Confirm Returned, and then amend it.",لا يمكن تغيير أصناف وكميات طلب Noon هنا. استخدم «وضع علامة نفاد من المخزون» على صف صنف في أمر البيع هذا، أو ألغِ مذكرة التسليم (تتوقف عند «بانتظار الإرجاع» حتى يدخل مستخدم Noon أو مدير النظام الكميات المرتجعة في «تأكيد الإرجاع») ثم عدّلها.
+"Items and quantities of a Noon order cannot be changed here. Use Mark as Out of Stock on an item row of this Sales Order, or cancel the Delivery Note, which stops at Awaiting Return until a Noon User or System Manager confirms the goods are back with Confirm Returned, and then amend it.",لا يمكن تغيير أصناف وكميات طلب Noon هنا. استخدم «وضع علامة نفاد من المخزون» على صف صنف في أمر البيع هذا، أو ألغِ مذكرة التسليم (تتوقف عند «بانتظار الإرجاع» حتى يؤكد مستخدم Noon أو مدير النظام عودة البضاعة من خلال «تأكيد الإرجاع») ثم عدّلها.
 Delivery Note,مذكرة التسليم
 AWB,بوليصة الشحن
 Bosta shipments cannot be created for {0} orders: {0} fulfils its own orders.,لا يمكن إنشاء شحنات Bosta لطلبات {0}: {0} تتولى تنفيذ طلباتها بنفسها.
@@ -2249,14 +2249,8 @@ The Noon shipment of Delivery Note {0} was cancelled. Stock stays out until you 
 The Noon shipment was cancelled. Use Confirm Returned when the goods are back.,أُلغيت شحنة Noon. استخدم «تأكيد الإرجاع» عند عودة البضاعة.
 This Delivery Note is not waiting for its goods to come back from Noon.,مذكرة التسليم هذه لا تنتظر عودة بضاعتها من Noon.
 The returned quantities do not match the lines of this Delivery Note.,الكميات المرتجعة لا تطابق بنود مذكرة التسليم هذه.
-Returned quantity of {0} is not a number.,الكمية المرتجعة للصنف {0} ليست رقمًا.
-Returned quantity of {0} must be between 0 and the shipped quantity ({1}).,يجب أن تكون الكمية المرتجعة للصنف {0} بين 0 والكمية المشحونة ({1}).
-"Some units did not come back. Tick Create Material Issue for broken/missing units, or enter the full shipped quantity.",لم تعد بعض الوحدات. فعّل «إنشاء صرف مواد للوحدات التالفة/المفقودة»، أو أدخل الكمية المشحونة كاملة.
-Item {0} has serial or batch numbers: write off its missing units by hand with a Stock Entry.,للصنف {0} أرقام تسلسلية أو دفعات: اشطب وحداته المفقودة يدويًا بقيد مخزون.
-Company {0} needs a Stock Adjustment Account and a Default Cost Center to write off units.,تحتاج الشركة {0} إلى حساب تسوية المخزون ومركز تكلفة افتراضي لشطب الوحدات.
-Units of Delivery Note {0} that did not come back after Noon cancelled the shipment.,وحدات من مذكرة التسليم {0} لم تعد بعد أن ألغت Noon الشحنة.
-Units that did not come back were written off with Stock Entry {0}.,شُطبت الوحدات التي لم تعد بقيد المخزون {0}.
-The Delivery Note was not cancelled and nothing was written off: {0},لم تُلغَ مذكرة التسليم ولم يُشطب شيء: {0}
+Returned quantity of {0} must equal the shipped quantity ({1}).,يجب أن تساوي الكمية المرتجعة للصنف {0} الكمية المشحونة ({1}).
+The Delivery Note was not cancelled: {0},لم تُلغَ مذكرة التسليم: {0}
 Only a Noon User or System Manager can confirm returned goods.,يمكن لمستخدم Noon أو مدير النظام فقط تأكيد إرجاع البضاعة.
 Delivery Note {0} is not a Noon shipment.,مذكرة التسليم {0} ليست شحنة Noon.
 The Noon shipment was cancelled. The stock stays out until a Noon User confirms the goods are back (Confirm Returned).,أُلغيت شحنة Noon. يبقى المخزون خارج المستودع حتى يؤكد مستخدم Noon عودة البضاعة (تأكيد الإرجاع).
@@ -2264,7 +2258,6 @@ Confirming the return...,جارٍ تأكيد الإرجاع...
 Returned goods confirmed. The Delivery Note was cancelled.,تم تأكيد إرجاع البضاعة. أُلغيت مذكرة التسليم.
 Shipped Qty,الكمية المشحونة
 Returned Qty,الكمية المرتجعة
-Create Material Issue for broken/missing units,إنشاء صرف مواد للوحدات التالفة/المفقودة
 The return could not be confirmed.,تعذّر تأكيد الإرجاع.
 The lines could not be read.,تعذّرت قراءة البنود.
 Reading the lines...,جارٍ قراءة البنود...
@@ -2311,3 +2304,62 @@ The row was refused.,رُفض الصف.
 Create the Credit Note from each Noon Return form.,أنشئ إشعار الدائن من نموذج كل مرتجع Noon.
 There is no enabled Noon Marketplace Account that you can read.,لا يوجد حساب سوق Noon مفعّل يمكنك الاطلاع عليه.
 "Restock drafts a Sales Return into the account warehouse. Damaged and Damaged, Noon paid come back to us: a Sales Return is drafted into the damaged warehouse, so they are not restocked.","""إعادة للمخزون"" يُنشئ مسودة مرتجع مبيعات إلى مستودع الحساب. ""تالف"" و""تالف، دفعت Noon"" يعودان إلينا: تُنشأ مسودة مرتجع مبيعات إلى مستودع التالف، فلا يُعاد تخزينهما."
+Set by the system when all delivered goods of this order came back.,يحدده النظام عندما تعود كل البضاعة المسلَّمة لهذا الطلب.
+Send the refund to Accounts,إرسال الاسترداد إلى الحسابات
+Close the Sales Order,إغلاق أمر البيع
+Refund from,استرداد من
+Return fee,رسوم الإرجاع
+Paid amount,المبلغ المدفوع
+Customer gets,المبلغ المسترد للعميل
+Return Fee Income Account,حساب إيراد رسوم الإرجاع
+Income account that receives the return fee kept when a paid Shopify order is refunded from Cancel Order. Required to refund a paid order.,حساب الإيراد الذي يستقبل رسوم الإرجاع المحتجزة عند استرداد طلب Shopify مدفوع من «إلغاء الطلب». مطلوب لاسترداد طلب مدفوع.
+Return Fee Income Account {0} does not exist.,حساب إيراد رسوم الإرجاع {0} غير موجود.
+Set the ERPNext Company before choosing the Return Fee Income Account.,اضبط شركة ERPNext قبل اختيار حساب إيراد رسوم الإرجاع.
+Return Fee Income Account {0} does not belong to Company {1}.,حساب إيراد رسوم الإرجاع {0} لا ينتمي إلى الشركة {1}.
+Return Fee Income Account {0} is a group account; choose a leaf account.,حساب إيراد رسوم الإرجاع {0} حساب مجموعة؛ اختر حسابًا فرعيًا.
+Return Fee Income Account {0} is disabled.,حساب إيراد رسوم الإرجاع {0} معطّل.
+Return Fee Income Account {0} must be an Income account.,يجب أن يكون حساب إيراد رسوم الإرجاع {0} حساب إيرادات.
+The return fee must be a number.,يجب أن تكون رسوم الإرجاع رقمًا.
+The return fee cannot be negative.,لا يمكن أن تكون رسوم الإرجاع سالبة.
+The return fee must be less than the paid amount.,يجب أن تكون رسوم الإرجاع أقل من المبلغ المدفوع.
+"Sales Order {0} has an advance that is not a submitted Payment Entry, so it cannot be refunded here.","أمر البيع {0} عليه دفعة مقدمة ليست قيد دفع معتمدًا، لذلك لا يمكن استردادها هنا."
+Mode of Payment {0} has no account for company {1}.,طريقة الدفع {0} ليس لها حساب للشركة {1}.
+Set the Return Fee Income Account on Marketplace Account {0}.,حدد حساب إيراد رسوم الإرجاع في حساب السوق {0}.
+Payment Entry {0} for this order is a draft. Submit or delete it first. Nothing was done.,قيد الدفع {0} لهذا الطلب مسودة. اعتمده أو احذفه أولًا. لم يتم تنفيذ أي شيء.
+Return fee of Sales Order {0},رسوم إرجاع أمر البيع {0}
+"Company {0} has no Round Off Account, which the refund needs to book the {1} rounding difference of the payment.","شركة {0} ليس لها حساب تقريب، يحتاجه الاسترداد لتسجيل فرق التقريب {1} في الدفعة."
+Payment Entry {0} could not be linked to the refund entry {1}.,تعذّر ربط قيد الدفع {0} بقيد الاسترداد {1}.
+Payment Entry {0} was made by another party than the customer of this order. Nothing was done.,قيد الدفع {0} صادر عن طرف غير عميل هذا الطلب. لم يتم تنفيذ أي شيء.
+Payment Entry {0} is also linked to this order. Cancel or unlink it first. Nothing was done.,قيد الدفع {0} مرتبط أيضًا بهذا الطلب. ألغِه أو افصله أولًا. لم يتم تنفيذ أي شيء.
+Refund draft {0} is waiting for Accounts. Cancel Order continues without the refund fields.,مسودة الاسترداد {0} بانتظار الحسابات. يتابع إلغاء الطلب دون حقول الاسترداد.
+Return Delivery Note {0} is still a draft. Submit it first. Nothing was done.,مذكرة التسليم المرتجعة {0} ما زالت مسودة. اعتمدها أولًا. لم يتم تنفيذ أي شيء.
+The shipment of Delivery Note {0} has no settled state. Check it with the carrier on the Delivery Note first. Nothing was done.,شحنة مذكرة التسليم {0} ليس لها حالة مستقرة. تحقق منها مع شركة الشحن على مذكرة التسليم أولًا. لم يتم تنفيذ أي شيء.
+Sales Invoice {0} is linked to this order. A returned order with an invoice is not closed here. Nothing was done.,فاتورة المبيعات {0} مرتبطة بهذا الطلب. لا يُغلق هنا الطلب المرتجع الذي عليه فاتورة. لم يتم تنفيذ أي شيء.
+"The customer is to be paid back {0} (paid {1} minus the return fee {2}). Accounts submit the refund draft and pay the money by hand.","يُسترد للعميل {0} (المدفوع {1} ناقص رسوم الإرجاع {2}). تعتمد الحسابات مسودة الاسترداد وتدفع المبلغ يدويًا."
+"A refund draft is sent to Accounts first; the Sales Order is cancelled once they submit it (press Cancel Order again then).","تُرسل مسودة استرداد إلى الحسابات أولًا؛ ويُلغى أمر البيع بعد اعتمادها (اضغط «إلغاء الطلب» مرة أخرى حينها)."
+"The refund draft {0} was sent to Accounts. They submit it and pay the customer.","أُرسلت مسودة الاسترداد {0} إلى الحسابات. تعتمدها وتدفع للعميل."
+The order was closed. A refund draft was sent to Accounts.,تم إغلاق الطلب. أُرسلت مسودة استرداد إلى الحسابات.
+This payment also covers another document. Refund it from Accounts.,هذه الدفعة تغطي أيضًا مستندًا آخر. استردها من الحسابات.
+"No enabled user has the {0} role, so Accounts cannot be asked to submit the refund. Nothing was done.","لا يوجد مستخدم مفعّل لديه دور {0}، لذلك لا يمكن طلب اعتماد الاسترداد من الحسابات. لم يتم تنفيذ أي شيء."
+"Submit the refund of Sales Order {0} (requested by {1}). Pay the customer by hand.","اعتمد استرداد أمر البيع {0} (طلبه {1}). ادفع للعميل يدويًا."
+"The payments of Sales Order {0} changed after this refund was drafted. Delete this draft and press Cancel Order again.","تغيّرت مدفوعات أمر البيع {0} بعد إعداد مسودة الاسترداد. احذف هذه المسودة واضغط «إلغاء الطلب» مرة أخرى."
+"The refund is waiting for Accounts to submit it. Press Cancel Order again after it is submitted.","الاسترداد ينتظر اعتماد الحسابات. اضغط «إلغاء الطلب» مرة أخرى بعد اعتماده."
+"Refund of Sales Order {0}, requested by {1}","استرداد مبلغ أمر البيع {0}، طلبه {1}"
+The order was closed.,تم إغلاق الطلب.
+Closing the order...,جارٍ إغلاق الطلب...
+Journal Entry {0} is linked to this order. Cancel or unlink it first. Nothing was done.,قيد اليومية {0} مرتبط بهذا الطلب. ألغِه أو افصله أولًا. لم يتم تنفيذ أي شيء.
+"The payments of Sales Order {0} differ from what the customer's ledger holds by {1}, which is more than the order's rounding. Check them first. Nothing was done.","مدفوعات أمر البيع {0} تختلف عما في حساب العميل بمقدار {1}، وهو أكبر من تقريب الطلب. راجعها أولًا. لم يتم تنفيذ أي شيء."
+Shopify has not confirmed the cancellation yet. Press Cancel Order again to check.,لم تؤكد Shopify الإلغاء بعد. اضغط «إلغاء الطلب» مرة أخرى للتحقق.
+"No Mode of Payment has an account for company {0}, so the payment cannot be refunded. Add the account to a Mode of Payment first.","لا توجد طريقة دفع لها حساب للشركة {0}، لذلك لا يمكن استرداد المبلغ. أضف الحساب إلى طريقة دفع أولًا."
+The order was not closed yet,لم يُغلق الطلب بعد
+"The goods came back. A refund draft is sent to Accounts, the order is cancelled on {0} and the Sales Order is closed, because ERPNext cannot cancel an order whose delivery and return are booked. This cannot be undone.","عادت البضاعة. تُرسل مسودة استرداد إلى الحسابات ويُلغى الطلب على {0} ويُغلق أمر البيع، لأن ERPNext لا يمكنه إلغاء أمر تم تسجيل تسليمه وإرجاعه. لا يمكن التراجع عن ذلك."
+"The goods came back. The order is cancelled on {0} and the Sales Order is closed, because ERPNext cannot cancel an order whose delivery and return are booked. This cannot be undone.","عادت البضاعة. يُلغى الطلب على {0} ويُغلق أمر البيع، لأن ERPNext لا يمكنه إلغاء أمر تم تسجيل تسليمه وإرجاعه. لا يمكن التراجع عن ذلك."
+Customer Note,ملاحظة العميل
+Customer Note Comment Hash,بصمة تعليق ملاحظة العميل
+Internal (#566): sha256 of the customer note last posted as a Sales Order comment; the idempotency key (services/customer_note.py).,داخلي (#566): بصمة sha256 لآخر ملاحظة عميل نُشرت كتعليق على أمر البيع؛ وهي مفتاح منع التكرار (services/customer_note.py).
+Customer note from Shopify: {0},ملاحظة العميل من Shopify: {0}
+Customer note changed on Shopify: {0},تم تغيير ملاحظة العميل على Shopify: {0}
+Customer note,ملاحظة العميل
+Add the customer's order note as a comment,إضافة ملاحظة طلب العميل كتعليق
+Add the customer note to the Delivery Note as a comment,إضافة ملاحظة العميل إلى مذكرة التسليم كتعليق
+Add each order's customer note to its Delivery Note as a comment,إضافة ملاحظة كل طلب إلى مذكرة التسليم الخاصة به كتعليق

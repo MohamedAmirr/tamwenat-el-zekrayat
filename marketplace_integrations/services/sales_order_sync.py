@@ -315,6 +315,7 @@ def _sync_sales_order(marketplace_order, trigger_source):
 		result = _flag_compensating_evidence_on_new_order(order, sales_order, snapshot) or result
 		_create_sync_log(order, trigger_source, "Success", snapshot, result)
 		_reserve_new_shopify_order(order, sales_order)
+		_post_customer_note(order)
 		return result
 	except (SyncBlocker, SalesOrderLinesMismatch) as exc:
 		# SalesOrderLinesMismatch carries a specific, user-actionable message.
@@ -369,6 +370,28 @@ def _reserve_new_shopify_order(order, sales_order):
 		frappe.db.rollback(save_point="marketplace_order_reservation_call")
 		frappe.log_error(
 			title="Shopify order reservation failed", message=f"{sales_order.name}\n{frappe.get_traceback()}"
+		)
+
+
+def _post_customer_note(order):
+	"""#566: put the Shopify customer note on the new Sales Order's timeline. Never changes the outcome
+	of the sync: a failure is logged and rolled back to its own savepoint (``rollback_to_savepoint``
+	falls back to a full rollback when a deadlock already took the savepoint with it). The hash is
+	only written after the comment, so the note is posted by the next import of the order: Refresh
+	from Shopify, Import Orders, or a later Shopify webhook. A manual Resync does not retry it (the
+	order is linked by then, and a resync never imports)."""
+	if order.platform != "Shopify":
+		return
+	from marketplace_integrations.services.customer_note import post_sales_order_comment
+	from marketplace_integrations.services.marketplace_orders import rollback_to_savepoint
+
+	frappe.db.savepoint("marketplace_order_customer_note")
+	try:
+		post_sales_order_comment(order)
+	except Exception:
+		rollback_to_savepoint("marketplace_order_customer_note", "Shopify customer note rollback failed")
+		frappe.log_error(
+			title="Shopify customer note comment failed", message=f"{order.name}\n{frappe.get_traceback()}"
 		)
 
 
@@ -2047,11 +2070,19 @@ def _reconciliation_evidence(order):
 		instruction = platform_instruction(order)
 		if instruction:
 			evidence = {**evidence, "inactive_order_instruction": instruction}
-	if _prepared_return_submitted(order):
-		# The draft return this app prepared (#364) was submitted by a person: the compensating
-		# transaction exists, so the return/refund evidence no longer blocks.
+	if _prepared_return_submitted(order) or _order_returned(order):
+		# The draft return this app prepared (#364) was submitted by a person, or every delivered unit came back
+		# (``custom_returned``, #562; Cancel Order closes such an order, #563): the compensating transaction exists,
+		# so the return/refund evidence no longer blocks and a cancel is planned as a close, never a cancel
+		# ERPNext would refuse.
 		evidence = {**evidence, "compensating_document_submitted": True}
 	return evidence
+
+
+def _order_returned(order):
+	"""The linked Sales Order is flagged Returned (``custom_returned``)."""
+	sales_order = getattr(order, "erpnext_sales_order", None)
+	return bool(sales_order and frappe.db.get_value("Sales Order", sales_order, "custom_returned"))
 
 
 def _prepared_return_submitted(order):

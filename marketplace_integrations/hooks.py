@@ -212,6 +212,9 @@ _CARRIER_DELETE_GUARD = "marketplace_integrations.services.carrier_shipments.gua
 # Platform naming series (services/platform_naming.py): a marketplace order, its Delivery Note and its Sales
 # Invoice are named per platform (SO-SHP-, DN-NOON-, SI-TLB-...). Runs before the name is built; never raises.
 _PLATFORM_NAMING = {"before_naming": "marketplace_integrations.services.platform_naming.set_naming_series"}
+# #562: every submitted/cancelled Delivery Note against a Sales Order queues a recompute of the order's Returned
+# flag (services/order_returned.py), after the commit. Never raises, no HTTP call.
+_RETURNED_HANDLER = "marketplace_integrations.services.order_returned.queue_recompute"
 doc_events = {
 	"Delivery Note": {
 		**_RECHECK_EVENTS,
@@ -221,6 +224,8 @@ doc_events = {
 		"on_cancel": [
 			_RECHECK_HANDLER,
 			"marketplace_integrations.services.order_cancel_cascade.queue_noon_order_cancel",
+			# #562: a note changes the Sales Order's Returned flag (a queued job, no HTTP).
+			_RETURNED_HANDLER,
 		],
 		"on_submit": [
 			_RECHECK_HANDLER,
@@ -228,6 +233,7 @@ doc_events = {
 			# would put every note in the first submitted state).
 			"marketplace_integrations.services.delivery_note_workflow.fix_state_after_submit",
 			"marketplace_integrations.services.carrier_shipments.after_submit",
+			_RETURNED_HANDLER,
 		],
 		# The guard comes first: it cancels the shipment of a draft before the delete, or refuses when it cannot.
 		"on_trash": [_CARRIER_DELETE_GUARD, _RECHECK_HANDLER],
@@ -235,11 +241,22 @@ doc_events = {
 		"validate": "marketplace_integrations.services.carrier_shipments.validate_delivery_note",
 		# One-step shipment: a NEW draft note of a carrier with REQUEST_ON_INSERT (Bosta) starts its shipment
 		# (a job queued after the commit). Other carriers and return notes are untouched.
-		"after_insert": "marketplace_integrations.services.carrier_shipments.request_shipment_on_insert",
+		# #567: the Shopify customer note is commented on a new note when custom_add_customer_note is ticked (never raises).
+		"after_insert": [
+			"marketplace_integrations.services.carrier_shipments.request_shipment_on_insert",
+			"marketplace_integrations.services.customer_note.add_to_delivery_note",
+		],
 		"before_submit": "marketplace_integrations.services.carrier_shipments.require_shipment_created",
 	},
 	"Sales Invoice": {**_RECHECK_EVENTS, **_PLATFORM_NAMING},
-	"Payment Entry": _RECHECK_EVENTS,
+	"Payment Entry": {
+		# #563: a Cancel Order refund draft is made by a sales user; when Accounts submits it, the original Receive entries are
+		# freed and linked to it (services/order_refund.py). Only entries it made (is_refund_entry) are touched; a failure
+		# stops the submit.
+		"on_submit": [_RECHECK_HANDLER, "marketplace_integrations.services.order_refund.link_on_submit"],
+		"on_cancel": _RECHECK_HANDLER,
+		"on_trash": _RECHECK_HANDLER,
+	},
 	# #368: Noon has no order update, so item rows of a submitted Noon Sales Order are locked. The check
 	# is on the rows because update_child_qty_rate changes them before it saves the parent.
 	# #500: the same rows are locked for Shopify orders from the pickup on (a submitted Delivery Note exists), and
@@ -280,12 +297,14 @@ doc_events = {
 		"validate": [
 			"marketplace_integrations.integrations.bosta.statuses.keep_stored_summary",
 			"marketplace_integrations.services.order_attention.keep_stored_attention",
+			"marketplace_integrations.services.order_returned.keep_stored_returned",
 			"marketplace_integrations.services.sales_order_delivery.sync_earliest_delivery_date",
 		],
 		# The countdown date follows the item delivery dates (marketplace orders only), for staff and system edits.
 		"before_update_after_submit": [
 			"marketplace_integrations.integrations.bosta.statuses.keep_stored_summary",
 			"marketplace_integrations.services.order_attention.keep_stored_attention",
+			"marketplace_integrations.services.order_returned.keep_stored_returned",
 			"marketplace_integrations.services.sales_order_delivery.sync_earliest_delivery_date",
 		],
 	},
@@ -332,7 +351,7 @@ workflow_methods = [
 # no doc_events for the catalog doctypes; do not add one for them here. The
 # only doc_events are the #364 Marketplace Order re-check handlers, the #368 Noon Sales
 # Order Item row check (and the #500 Shopify one), the #391/#393 Delivery Note and Sales Order carrier handlers, the Sales Order cancel
-# cascade handlers (services/order_cancel_cascade.py) and the platform naming series before_naming hook above.
+# cascade handlers (services/order_cancel_cascade.py), the #562 Returned flag handlers (services/order_returned.py), the #567 customer note comment on a new Delivery Note (services/customer_note.py) and the platform naming series before_naming hook above.
 scheduler_events = {
 	# #367: the hourly jobs run at staggered minutes instead of all at :00, where
 	# Frappe's own hourly jobs also start; prod hit "(1040) Too many connections" there.
@@ -547,6 +566,7 @@ fixtures = [
 					"Sales Order-custom_payment_display",
 					"Sales Order-custom_needs_attention",
 					"Sales Order-custom_attention_reason",
+					"Sales Order-custom_returned",
 					"Payment Entry-custom_marketplace_order",
 					"Payment Entry-custom_marketplace_transaction_id",
 					# #374: the Item form's Marketplace Listings tab (stores nothing on Item)
@@ -567,6 +587,7 @@ fixtures = [
 					"Delivery Note-custom_bosta_city",
 					"Delivery Note-custom_bosta_city_name",
 					"Delivery Note-custom_shipping_label",
+					"Delivery Note-custom_add_customer_note",
 					"Delivery Note-custom_last_sync_at",
 					"Delivery Note-custom_bosta_last_event_at",
 					"Delivery Note-custom_shipment_requested_by",

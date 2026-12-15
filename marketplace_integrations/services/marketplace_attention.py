@@ -1220,7 +1220,9 @@ def _collect_payment_excess(accounts, order_accounts):
 		return []
 	entries = _payment_entries(
 		order_accounts,
-		{"docstatus": 1, "unallocated_amount": [">", 0]},
+		# Receive only: a Cancel Order refund (a Pay entry, #563) keeps its unallocated amount after it is linked to the
+		# original payment, and that is not a customer paying too much.
+		{"docstatus": 1, "payment_type": "Receive", "unallocated_amount": [">", 0]},
 		["name", "custom_marketplace_order", "unallocated_amount", "modified"],
 	)
 	return [

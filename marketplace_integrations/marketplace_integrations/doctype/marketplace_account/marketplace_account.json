@@ -43,6 +43,7 @@
   "shopify_shipping_method_rules",
   "shopify_payments_section",
   "shopify_payment_gateways",
+  "erpnext_return_fee_account",
   "platform_status_tab",
   "outlet_status_section",
   "external_status",
@@ -346,6 +347,14 @@
    "fieldname": "shopify_payments_section",
    "fieldtype": "Section Break",
    "label": "Shopify Payments"
+  },
+  {
+   "depends_on": "eval:doc.platform==\"Shopify\"",
+   "description": "Income account that receives the return fee kept when a paid Shopify order is refunded from Cancel Order. Required to refund a paid order.",
+   "fieldname": "erpnext_return_fee_account",
+   "fieldtype": "Link",
+   "label": "Return Fee Income Account",
+   "options": "Account"
   },
   {
    "depends_on": "eval:doc.platform==\"Shopify\"",

@@ -384,31 +384,15 @@
 		});
 	}
 
-	// Returned Qty is editable only while the write-off box is ticked; unticking puts every line back to "all returned".
-	function sync_returned_editable(dialog) {
-		const on = Boolean(dialog.get_value("write_off"));
-		const field = dialog.fields_dict.lines;
-		if (field && field.grid && field.grid.update_docfield_property) {
-			field.grid.update_docfield_property("returned_qty", "read_only", on ? 0 : 1);
-		}
-		if (!on && field && field.df && field.df.data) {
-			field.df.data.forEach((row) => (row.returned_qty = row.shipped_qty));
-		}
-		if (field && field.grid && field.grid.refresh) field.grid.refresh();
-	}
-
+	// Restock only: every line goes back with its shipped quantity.
 	function submit_return(frm, dialog, values) {
-		const write_off = values.write_off ? 1 : 0;
-		const lines = (values.lines || []).map((row) => ({
-			name: row.name,
-			returned_qty: write_off ? row.returned_qty : row.shipped_qty,
-		}));
+		const lines = (values.lines || []).map((row) => ({ name: row.name, returned_qty: row.shipped_qty }));
 		return exclusive(frm, () =>
 			frappe
 				.call({
 					method: RETURN_API + "confirm_returned",
 					type: "POST",
-					args: { delivery_note: frm.doc.name, lines: JSON.stringify(lines), write_off },
+					args: { delivery_note: frm.doc.name, lines: JSON.stringify(lines) },
 					freeze: true,
 					freeze_message: __("Confirming the return..."),
 					// the server's refusal is shown below (parsed and escaped), not by frappe.call
@@ -451,12 +435,6 @@
 						{ fieldtype: "Float", fieldname: "shipped_qty", label: __("Shipped Qty"), read_only: 1, in_list_view: 1, columns: 2 },
 						{ fieldtype: "Float", fieldname: "returned_qty", label: __("Returned Qty"), read_only: 1, in_list_view: 1, columns: 2 },
 					],
-				},
-				{
-					fieldtype: "Check",
-					fieldname: "write_off",
-					label: __("Create Material Issue for broken/missing units"),
-					onchange: () => sync_returned_editable(dialog),
 				},
 			],
 			primary_action_label: __("Confirm Returned"),
@@ -553,7 +531,6 @@
 			confirm_returned,
 			open_return_dialog,
 			submit_return,
-			sync_returned_editable,
 			show_held_intro,
 		};
 	}
