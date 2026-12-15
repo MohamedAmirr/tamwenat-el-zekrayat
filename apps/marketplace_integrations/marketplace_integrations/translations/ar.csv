@@ -2403,7 +2403,7 @@ Row #{0}: The damaged or missing quantity must be greater than 0.,الصف #{0}:
 "Row #{0}: {1} of item {2} is damaged or missing, but only {3} can still be returned from Delivery Note {4}.",الصف #{0}: {1} من الصنف {2} تالفة أو مفقودة، لكن لا يمكن إرجاع سوى {3} من مذكرة التسليم {4}.
 Set the Damaged Goods Expense Account on Marketplace Account {0}.,حدّد حساب مصروف البضاعة التالفة في حساب السوق {0}.
 Set the ERPNext Company before choosing the Damaged Goods Expense Account.,حدّد شركة ERPNext قبل اختيار حساب مصروف البضاعة التالفة.
-Some of the goods came back or were reported damaged. Next step: open the return Delivery Note and finish it.,عاد جزء من البضاعة أو أُبلغ عن تلفه. الخطوة التالية: افتح مذكرة تسليم المرتجع وأنهِها.
+"Some of the goods came back or were reported damaged. Next step: wait for the rest of the goods to come back, or for the order to be closed.",عاد جزء من البضاعة أو أُبلغ عن تلفه. الخطوة التالية: انتظر عودة باقي البضاعة أو إغلاق الطلب.
 The cost of one unit on the original Delivery Note.,تكلفة الوحدة الواحدة في مذكرة التسليم الأصلية.
 The request failed. Try again.,فشل الطلب. حاول مرة أخرى.
 Unit Cost,تكلفة الوحدة
@@ -2429,6 +2429,8 @@ Refund Declined,تم رفض الاسترداد
 "Refund of returned goods of Sales Order {0} (return {1}), requested by {2}",استرداد بضاعة مرتجعة من أمر البيع {0} (المرتجع {1})، بطلب من {2}
 "Refund of returned goods of Credit Note {0} (return {1}), requested by {2}",استرداد بضاعة مرتجعة من إشعار الدائن {0} (المرتجع {1})، بطلب من {2}
 Refund return {0} by hand,استرد المرتجع {0} يدويا
+"Sales Order {0} is Closed, so the inspection of its return cannot be reopened.",أمر البيع {0} مغلق، لذلك لا يمكن إعادة فتح فحص مرتجعه.
+"Journal Entry {0} booked the amount of Sales Order {1} that was not refunded, so the inspection of its return cannot be reopened.",قيد اليومية {0} سجّل المبلغ غير المسترد من أمر البيع {1}، لذلك لا يمكن إعادة فتح فحص مرتجعه.
 Refund waiting for Accounts,الاسترداد بانتظار قسم الحسابات
 Refunded,تم الاسترداد
 "Return {0} was cancelled but its refund {1} was already submitted. Accounts handles it.",أُلغي المرتجع {0} لكن استرداده {1} اعتُمد بالفعل. قسم الحسابات يتولى الأمر.

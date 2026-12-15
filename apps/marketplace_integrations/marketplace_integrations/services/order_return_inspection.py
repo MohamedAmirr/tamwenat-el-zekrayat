@@ -134,18 +134,29 @@ def _original_rows(original):
 	return frappe.get_all(
 		"Delivery Note Item",
 		filters={"parent": original, "parenttype": "Delivery Note"},
-		fields=["name", "item_code", "qty", "incoming_rate", "expense_account", "cost_center"],
+		fields=[
+			"name",
+			"item_code",
+			"qty",
+			"incoming_rate",
+			"conversion_factor",
+			"expense_account",
+			"cost_center",
+		],
 		order_by="idx asc",
 		limit_page_length=0,
 		parent_doctype="Delivery Note",
 	)
 
 
-def _used_by_others(original, own_name):
+def _used_by_others(original, own_name, with_flag=False):
 	"""``{original row name: (sound, damaged)}`` of the non-cancelled return notes against ``original`` except
-	``own_name`` (drafts count: they are claims on the same units). A plain read: the user is saving a return of this
-	very note."""
-	notes = frappe.get_all(
+	``own_name`` (drafts count: they are claims on the same units). A draft closed by ``finish_inspection`` is damaged
+	only: its item rows keep the full quantity but nothing of it is sound, so they are not counted as sound. With
+	``with_flag`` it returns ``(used, flag)`` where ``flag`` is true when another note has damaged rows or is a closed
+	draft (then a note with no damaged rows must be checked against the capacity too). A plain read: the user is saving
+	a return of this very note."""
+	rows = frappe.get_all(
 		"Delivery Note",
 		filters={
 			"return_against": original,
@@ -153,15 +164,23 @@ def _used_by_others(original, own_name):
 			"docstatus": ["<", 2],
 			"name": ["!=", own_name or ""],
 		},
-		pluck="name",
+		fields=["name", "docstatus", CLOSED],
 		limit_page_length=0,
 	)
+	notes = [row.name for row in rows]
+	closed = {row.name for row in rows if row.docstatus == 0 and cint(row.get(CLOSED))}
+	sound_notes = [name for name in notes if name not in closed]
 	used = {}
+	flag = bool(closed)
 	if not notes:
-		return used
+		return (used, flag) if with_flag else used
 	for row in frappe.get_all(
 		"Delivery Note Item",
-		filters={"parent": ["in", notes], "parenttype": "Delivery Note", "dn_detail": ["is", "set"]},
+		filters={
+			"parent": ["in", sound_notes or [""]],
+			"parenttype": "Delivery Note",
+			"dn_detail": ["is", "set"],
+		},
 		fields=["dn_detail", "qty"],
 		limit_page_length=0,
 		parent_doctype="Delivery Note",
@@ -177,7 +196,8 @@ def _used_by_others(original, own_name):
 	):
 		sound, damaged = used.get(row.dn_detail, (0, 0))
 		used[row.dn_detail] = (sound, damaged + flt(row.damaged_qty))
-	return used
+		flag = True
+	return (used, flag) if with_flag else used
 
 
 def resolve(doc):
@@ -227,7 +247,8 @@ def resolve(doc):
 			target = row if index == 0 else frappe._dict(item_code=row.item_code)
 			target.damaged_qty = take
 			target.dn_detail = source.name
-			target.unit_cost = flt(source.incoming_rate)
+			# ``incoming_rate`` is per stock unit; the damaged quantity is in the row's own unit (a Box of 12).
+			target.unit_cost = flt(source.incoming_rate) * (flt(source.conversion_factor) or 1)
 			target.expense_account = source.expense_account
 			target.cost_center = source.cost_center
 			if index:
@@ -246,10 +267,14 @@ def check_before_submit(doc, method=None):
 	delivered (ERPNext only holds the sound quantity to it), and a loss needs a usable Damaged Goods Expense Account."""
 	scope = scope_of(doc)
 	rows = damaged_rows(doc)
-	if not scope or not rows:
+	if not scope:
 		return
 	original = doc.get("return_against")
-	used = _used_by_others(original, doc.name)
+	used, others_matter = _used_by_others(original, doc.name, with_flag=True)
+	# A note with no damaged rows is checked too when another note of the original has damaged rows or is a closed
+	# draft: ERPNext holds only the sound quantity to the delivered one.
+	if not rows and not others_matter:
+		return
 	own = {}
 	for row in doc.get("items") or []:
 		if row.get("dn_detail"):
@@ -261,13 +286,14 @@ def check_before_submit(doc, method=None):
 	for source in _original_rows(original):
 		sound, damaged = own.get(source.name, (0, 0))
 		total = sound + damaged + sum(used.get(source.name, (0, 0)))
-		if damaged and total > flt(source.qty) + _EPSILON:
+		if (damaged or (others_matter and sound)) and total > flt(source.qty) + _EPSILON:
 			frappe.throw(
 				_(
 					"Item {0}: the returned, damaged and missing quantities add up to {1}, more than the {2} on Delivery Note {3}."
 				).format(source.item_code, total, flt(source.qty), original)
 			)
-	damaged_account(doc, scope[1])
+	if rows:
+		damaged_account(doc, scope[1])
 
 
 def damaged_account(doc, account):
@@ -473,9 +499,9 @@ def damaged_by_order_item(sales_order):
 
 
 def refund_blocker(doc):
-	"""Why the inspection cannot be reopened because a refund was made for the note (plain text), or ``None``: a refund
-	Payment Entry (draft or submitted) that carries the note as its marker (``order_return_refund``). Reopening would
-	change what was refunded."""
+	"""Why the inspection cannot be reopened (plain text), or ``None``: a refund Payment Entry (draft or submitted) that
+	carries the note as its marker (``order_return_refund``), the Sales Order already Closed, or the Journal Entry of the
+	amount not refunded booked for the order. Reopening would change what was refunded, closed or booked."""
 	from marketplace_integrations.services import order_return_refund
 
 	refund = order_return_refund.refund_of_note(doc.name)
@@ -483,6 +509,17 @@ def refund_blocker(doc):
 		return _(
 			"Payment Entry {0} refunds this return. Delete the draft, or ask Accounts to cancel the refund, before reopening the inspection."
 		).format(refund)
+	scope = scope_of(doc)
+	if scope:
+		journal = order_return_refund.journal_of_order(scope[0])
+		if journal:
+			return _(
+				"Journal Entry {0} booked the amount of Sales Order {1} that was not refunded, so the inspection of its return cannot be reopened."
+			).format(journal, scope[0])
+		if frappe.db.get_value("Sales Order", scope[0], "status") == "Closed":
+			return _("Sales Order {0} is Closed, so the inspection of its return cannot be reopened.").format(
+				scope[0]
+			)
 	return None
 
 

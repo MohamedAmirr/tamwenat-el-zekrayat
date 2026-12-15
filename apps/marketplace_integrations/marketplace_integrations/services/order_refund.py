@@ -436,10 +436,14 @@ def link_on_submit(doc, method=None):
 	from the Sales Order and link them to the refund by Payment Reconciliation, as the submitting user (nothing is
 	elevated). Any failure raises, which stops the submit and leaves the draft a draft (the safer choice: a submitted
 	refund that is not linked would leave the order's advance unreleased and show as a Payment Excess)."""
+	# A refund of returned goods is told by its marker, not by ``reference_no`` (Accounts may edit the "Cheque/Reference
+	# No" field of the draft). Its linking is only for case A; a case B refund is linked to its Credit Note by ERPNext.
+	if doc.get("custom_return_delivery_note"):
+		if doc.payment_type == "Pay" and doc.party_type == "Customer":
+			link_partial_on_submit(doc)
+		return
 	if not is_refund_entry(doc):
 		return
-	if doc.get("custom_return_delivery_note"):
-		return link_partial_on_submit(doc)
 	sales_order = doc.reference_no
 	frappe.db.get_value("Sales Order", sales_order, "name", for_update=True)
 	plan = refund_plan(sales_order)
@@ -509,8 +513,14 @@ def link_partial_on_submit(doc):
 	the amount debited; it is refused only when it is MORE than the customer paid. Then the order's Receive entries are
 	freed (whole entries, as in the full version), their names are written to ``custom_linked_payments``, and the refund
 	is reconciled against them, in creation order, for exactly its own amount. What is left stays an unallocated payment
-	of the customer (``order_return_refund.settle_returned_order`` books it). A failure raises: the draft stays a draft."""
-	sales_order = doc.reference_no
+	of the customer (``order_return_refund.settle_returned_order`` books it). A failure raises: the draft stays a draft.
+	The Sales Order is the marker note's (``order_of_refund``); an order with a submitted Sales Invoice (case B) is left
+	to ERPNext's own link to the Credit Note."""
+	from marketplace_integrations.services import order_return_refund
+
+	sales_order = order_return_refund.order_of_refund(doc)
+	if not sales_order or order_return_refund._has_submitted_invoice(sales_order):
+		return
 	frappe.db.get_value("Sales Order", sales_order, "name", for_update=True)
 	plan = refund_plan(sales_order)
 	debited = flt(

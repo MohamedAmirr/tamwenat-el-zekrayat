@@ -628,11 +628,11 @@ fixtures = [
 					"Delivery Note-custom_inspection_closed",
 					"Delivery Note-custom_inspection_closed_on",
 					"Journal Entry-custom_return_delivery_note",
-						# #572: the refund of a return note (marker, freed payments), the amount not refunded, and a dismissed refund
-						"Delivery Note-custom_refund_declined",
-						"Payment Entry-custom_return_delivery_note",
-						"Payment Entry-custom_linked_payments",
-						"Journal Entry-custom_return_sales_order",
+					# #572: the refund of a return note (marker, freed payments), the amount not refunded, and a dismissed refund
+					"Delivery Note-custom_refund_declined",
+					"Payment Entry-custom_return_delivery_note",
+					"Payment Entry-custom_linked_payments",
+					"Journal Entry-custom_return_sales_order",
 					"Delivery Note-custom_last_integration_error",
 					"Delivery Note-custom_carrier_request_snapshot",
 					"Delivery Note-custom_noon_generate_awb",

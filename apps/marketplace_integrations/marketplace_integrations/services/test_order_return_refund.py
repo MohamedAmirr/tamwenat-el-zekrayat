@@ -75,15 +75,25 @@ class IntegrationTestOrderReturnRefund(IntegrationTestCase):
 			}
 		).insert()
 		self.income = self.fixtures._income_account()
+		# Not the cost of goods sold account of the original rows, so a debit/credit swap fails a test.
+		cogs = frappe.get_cached_value("Company", self.company, "default_expense_account")
 		self.expense = frappe.get_all(
 			"Account",
-			filters={"company": self.company, "is_group": 0, "disabled": 0, "root_type": "Expense"},
+			filters={
+				"company": self.company,
+				"is_group": 0,
+				"disabled": 0,
+				"root_type": "Expense",
+				"name": ["!=", cogs or ""],
+			},
 			pluck="name",
 			limit=1,
 		)[0]
 		frappe.db.set_value(
 			"Item", self.fixtures.item.name, {"is_stock_item": 1, "valuation_rate": UNIT_COST}
 		)
+		# Frappe refuses more than 60 new Users an hour (user.py `throttle_user_creation`); two per test pass that in one class.
+		frappe.local.conf.throttle_user_limit = 100000
 		self.keeper = f"keeper-{self.suffix}@example.com"
 		self.accountant = f"accountant-{self.suffix}@example.com"
 		for email, name, roles in (
@@ -345,10 +355,8 @@ class IntegrationTestOrderReturnRefund(IntegrationTestCase):
 
 	def _pill(self):
 		order = frappe.get_doc("Sales Order", self.sales_order)
-		statuses = frappe.get_all(
-			"Payment Entry",
-			filters={"payment_type": "Pay", "reference_no": self.sales_order, "docstatus": ["in", [0, 1]]},
-			pluck="docstatus",
+		statuses = order_list_status._refund_docstatuses_by_order([self.sales_order]).get(
+			self.sales_order, ()
 		)
 		return order_list_status.payment_kind(order, 0, statuses)
 
@@ -407,6 +415,91 @@ class IntegrationTestOrderReturnRefund(IntegrationTestCase):
 		self.assertEqual(self._status(), "Closed")
 		journal = order_return_refund.journal_of_order(self.sales_order)
 		self.assertEqual(flt(frappe.db.get_value("Journal Entry", journal, "total_debit")), 500)
+
+	def test_the_loss_debits_the_damaged_goods_account_and_credits_the_cost_of_goods_sold(self):
+		self._delivered(5)
+		note = self._submit(self._return_note(3, 2))
+		cogs = frappe.get_doc("Delivery Note", self.original).items[0].expense_account
+		self.assertNotEqual(cogs, self.expense)
+		lines = frappe.get_all(
+			"Journal Entry Account",
+			filters={"parent": order_return_inspection.journal_of(note.name)},
+			fields=["account", "debit_in_account_currency as debit", "credit_in_account_currency as credit"],
+			parent_doctype="Journal Entry",
+		)
+		self.assertEqual(
+			[(line.account, flt(line.debit)) for line in lines if flt(line.debit)],
+			[(self.expense, 2 * UNIT_COST)],
+		)
+		self.assertEqual(
+			[(line.account, flt(line.credit)) for line in lines if flt(line.credit)],
+			[(cogs, 2 * UNIT_COST)],
+		)
+
+	def test_a_second_note_owed_by_hand_is_not_booked_or_closed_until_refunded_or_declined(self):
+		self._delivered(5)
+		self._set_treatment("Income", self.income)
+		first = self._submit(self._return_note(2))
+		self._process(first)
+		with commits_held_back():
+			self._submit_refund(self._draft_of(first))
+		second = self._submit(self._return_note(3))
+		self._process(second)  # "Refund return {0} by hand": no draft for the second note
+		self.assertIsNone(self._draft_of(second))
+		self.assertFalse(self._settle())
+		self.assertNotEqual(self._status(), "Closed")
+		self.assertIsNone(order_return_refund.journal_of_order(self.sales_order))
+		# once the second note is declined (or refunded) settle goes on: the 300 left is booked and the order closes
+		frappe.db.set_value("Delivery Note", second.name, "custom_refund_declined", 1)
+		self.assertTrue(self._settle())
+		self.assertEqual(self._status(), "Closed")
+		journal = order_return_refund.journal_of_order(self.sales_order)
+		self.assertEqual(flt(frappe.db.get_value("Journal Entry", journal, "total_debit")), 300)
+
+	def test_reopening_is_refused_once_the_order_is_closed_or_the_unrefunded_amount_is_booked(self):
+		self._delivered(5)
+		self._receives = order_refund.refund_entries(self.sales_order)
+		self._set_treatment("Income", self.income)
+		note = self._all_damaged_settled()
+		self.assertEqual(self._status(), "Closed")
+		journal = order_return_refund.journal_of_order(self.sales_order)
+		self.assertTrue(journal)
+		draft = frappe.get_doc("Delivery Note", note.name)
+		self.assertIn(journal, order_return_inspection.refund_blocker(draft))
+		with commits_held_back(), as_user(self.keeper), self.assertRaises(frappe.ValidationError):
+			api.reopen_inspection(note.name)
+		self.assertEqual(frappe.db.get_value("Delivery Note", note.name, "custom_inspection_closed"), 1)
+		# Closed alone is enough
+		frappe.db.set_value("Journal Entry", journal, "custom_return_sales_order", None)
+		self.assertIn(self.sales_order, order_return_inspection.refund_blocker(draft))
+
+	def test_editing_the_reference_no_of_a_case_a_draft_does_not_break_the_link(self):
+		self._delivered(5)
+		note = self._submit(self._return_note(3))
+		self._process(note)
+		name = self._draft_of(note)
+		frappe.db.set_value("Payment Entry", name, "reference_no", "CHEQUE-77")
+		with commits_held_back():
+			self._submit_refund(name)
+		linked = frappe.db.get_value("Payment Entry", name, "custom_linked_payments")
+		self.assertTrue(linked and linked != "[]")
+		self.assertEqual(order_refund.refund_entries(self.sales_order), [])
+		self.assertEqual(flt(frappe.db.get_value("Sales Order", self.sales_order, "advance_paid")), 0)
+		self.assertEqual(
+			order_return_refund.order_of_refund(frappe.get_doc("Payment Entry", name)), self.sales_order
+		)
+
+	def test_a_submitted_refund_that_was_not_linked_is_not_booked_against(self):
+		self._delivered(5)
+		self._set_treatment("Income", self.income)
+		note = self._submit(self._return_note(5))
+		self._process(note)
+		name = self._draft_of(note)
+		with commits_held_back():
+			self._submit_refund(name)
+		frappe.db.set_value("Payment Entry", name, "custom_linked_payments", None)
+		self.assertFalse(self._settle())
+		self.assertNotEqual(self._status(), "Closed")
 
 	# -- case B (#573): the order was invoiced, delivered, then returned ---------------------------------------------
 
@@ -581,6 +674,30 @@ class IntegrationTestOrderReturnRefund(IntegrationTestCase):
 		self._process(note)
 		self.assertEqual(flt(frappe.db.get_value("Payment Entry", self._draft_of(note), "paid_amount")), 100)
 		self.assertEqual(self._outstanding(credit.name), -300)
+
+	def test_b_the_second_refund_is_capped_by_what_the_first_already_gives_back(self):
+		self._invoiced(5)
+		# the customer paid 200 only: the invoice is 300 outstanding
+		frappe.db.set_value("Sales Invoice", self.invoice, "outstanding_amount", 300)
+		first = self._submit(self._return_note(3))
+		self._credit_note(first)
+		second = self._submit(self._return_note(2))
+		self._credit_note(second)
+		self._process(first)
+		self._process(second)
+		self.assertEqual(flt(frappe.db.get_value("Payment Entry", self._draft_of(first), "paid_amount")), 200)
+		self.assertIsNone(self._draft_of(second))
+
+	def test_b_the_pills_follow_the_refund_of_a_case_b_order(self):
+		self._invoiced(5)
+		note = self._submit(self._return_note(3))
+		self._credit_note(note)
+		self.assertNotIn(self._pill(), ("refund_waiting", "refunded"))
+		self._process(note)
+		self.assertEqual(self._pill(), "refund_waiting")
+		with commits_held_back():
+			self._submit_refund(self._draft_of(note))
+		self.assertEqual(self._pill(), "refunded")
 
 	def test_b_everything_back_and_refunded_closes_the_order_and_calls_the_shopify_seam(self):
 		self._invoiced(5)

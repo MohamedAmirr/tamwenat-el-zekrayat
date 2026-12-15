@@ -111,7 +111,7 @@
 			partly_returned: {
 				label: __("Partly returned"),
 				color: "orange",
-				tip: __("Some of the goods came back or were reported damaged. Next step: open the return Delivery Note and finish it."),
+				tip: __("Some of the goods came back or were reported damaged. Next step: wait for the rest of the goods to come back, or for the order to be closed."),
 			},
 			waiting_for_stock: {
 				label: __(WAITING_FOR_STOCK),

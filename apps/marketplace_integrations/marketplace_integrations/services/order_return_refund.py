@@ -419,6 +419,16 @@ def refund_invoiced_return(note, requested_by):
 		"Sales Invoice", credit.return_against, ["grand_total", "outstanding_amount"], as_dict=True
 	)
 	paid = flt(flt(original.grand_total) - flt(original.outstanding_amount), precision)
+	# What the order's other refunds (draft or submitted, of other notes) already give back is not paid any more.
+	paid = flt(
+		paid
+		- sum(
+			flt(frappe.db.get_value("Payment Entry", refund.name, "paid_amount"))
+			for refund in marker_refunds(sales_order)
+			if refund.note != note
+		),
+		precision,
+	)
 	refundable = flt(min(owed, paid), precision)
 	if refundable <= 0:
 		return None
@@ -584,11 +594,42 @@ def settle_returned_order(sales_order):
 			if frappe.db.get_value("Delivery Note", note, "docstatus") == 1 and not credit_note_of(note):
 				return False
 	else:
+		# The money owed for a note that Accounts must still refund by hand (a second return note, "Refund return {0} by
+		# hand") is not "not refunded": nothing is booked and the order is not closed until that note has a refund or
+		# was declined. A submitted refund that was not linked to the payments yet is not booked against either.
+		if _owed_by_hand(sales_order) or _unlinked_submitted_refund(sales_order):
+			return False
 		freed = free_remaining_advance(sales_order) if abs(flt(row.advance_paid)) > _TOLERANCE else []
 		book_unrefunded(sales_order, freed)
 	h2_shopify_seam(sales_order, closing=True)
 	frappe.get_doc("Sales Order", sales_order).update_status("Closed")
 	return True
+
+
+def _owed_by_hand(sales_order):
+	"""True when an inspected submitted return note of the order has sound goods, no refund and was not declined, while
+	ANOTHER note of the order has a refund: that note is the "Refund return {0} by hand" one (``refund_returned_goods``
+	drafts one refund per order). An order with no refund at all (nobody paid) has no such note."""
+	refunds = marker_refunds(sales_order)
+	if not refunds:
+		return False
+	refunded = {refund.note for refund in refunds}
+	for name in order_return_inspection.counted_return_notes(sales_order):
+		if name in refunded:
+			continue
+		note = frappe.get_doc("Delivery Note", name)
+		if note.docstatus == 1 and not cint(note.get(DECLINED)) and sound_value(note) > 0:
+			return True
+	return False
+
+
+def _unlinked_submitted_refund(sales_order):
+	"""True when a submitted refund of the order has no ``custom_linked_payments`` (its link to the payments did not run)."""
+	return any(
+		refund.docstatus == 1
+		and not json.loads(frappe.db.get_value("Payment Entry", refund.name, LINKED) or "[]")
+		for refund in marker_refunds(sales_order)
+	)
 
 
 def free_remaining_advance(sales_order):

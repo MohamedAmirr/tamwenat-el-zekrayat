@@ -55,9 +55,17 @@ class IntegrationTestOrderReturnInspection(IntegrationTestCase):
 		self.company = self.fixtures.company
 		self.warehouse = self.fixtures.warehouse
 		self.income = self.fixtures._income_account()
+		# Not the cost of goods sold account the original rows use, so a debit/credit swap or a wrong account fails a test.
+		cogs = frappe.get_cached_value("Company", self.company, "default_expense_account")
 		self.expense = frappe.get_all(
 			"Account",
-			filters={"company": self.company, "is_group": 0, "disabled": 0, "root_type": "Expense"},
+			filters={
+				"company": self.company,
+				"is_group": 0,
+				"disabled": 0,
+				"root_type": "Expense",
+				"name": ["!=", cogs or ""],
+			},
 			pluck="name",
 			limit=1,
 		)[0]
@@ -158,6 +166,16 @@ class IntegrationTestOrderReturnInspection(IntegrationTestCase):
 			sum(flt(line.debit) for line in lines if line.account == self.expense), 2 * UNIT_COST
 		)
 		self.assertEqual(sum(flt(line.credit) for line in lines), 2 * UNIT_COST)
+		# the credit is the cost of goods sold account of the original row, the debit the damaged goods account
+		cogs = frappe.get_doc("Delivery Note", self.original).items[0].expense_account
+		self.assertNotEqual(cogs, self.expense)
+		self.assertEqual(
+			[(line.account, flt(line.credit)) for line in lines if flt(line.credit)], [(cogs, 2 * UNIT_COST)]
+		)
+		self.assertEqual(
+			[(line.account, flt(line.debit)) for line in lines if flt(line.debit)],
+			[(self.expense, 2 * UNIT_COST)],
+		)
 		# no reference to the Sales Order: the refund check refuses an order a Journal Entry points at
 		self.assertFalse(
 			frappe.get_all(
@@ -285,6 +303,52 @@ class IntegrationTestOrderReturnInspection(IntegrationTestCase):
 			api.finish_inspection(note.name)
 		self.assertEqual(frappe.db.get_value("Delivery Note", note.name, "custom_inspection_closed"), 0)
 		self.assertIsNone(order_return_inspection.journal_of(note.name))
+
+	def test_a_closed_draft_counts_as_damaged_only(self):
+		self._delivered(5)
+		note = self._return_note(5, 5)
+		with commits_held_back(), as_user(self.keeper):
+			api.finish_inspection(note.name)
+		row = frappe.get_doc("Delivery Note", self.original).items[0].name
+		self.assertEqual(order_return_inspection._used_by_others(self.original, ""), {row: (0, 5)})
+
+	def test_a_note_without_damaged_rows_is_checked_when_another_note_has_damaged_goods(self):
+		self._delivered(5)
+		self._submit(self._return_note(1, 3))
+		second = self._return_note(3, 0)  # ERPNext alone allows 4 sound units back
+		with as_user(self.keeper), self.assertRaises(frappe.ValidationError):
+			frappe.get_doc("Delivery Note", second.name).submit()
+		self.assertEqual(frappe.db.get_value("Delivery Note", second.name, "docstatus"), 0)
+
+	def test_a_note_without_damaged_rows_is_checked_when_another_note_is_a_closed_draft(self):
+		self._delivered(5)
+		closed = self._return_note(5, 5)
+		with commits_held_back(), as_user(self.keeper):
+			api.finish_inspection(closed.name)
+		second = self._return_note(1, 0)
+		with as_user(self.keeper), self.assertRaises(frappe.ValidationError):
+			frappe.get_doc("Delivery Note", second.name).submit()
+
+	def test_a_sound_note_alone_is_not_refused_by_the_extra_check(self):
+		self._delivered(5)
+		self._submit(self._return_note(2, 0))
+		self._submit(self._return_note(3, 0))
+
+	def test_the_damaged_cost_is_the_stock_rate_times_the_conversion_factor(self):
+		self._delivered(5)
+		for row in frappe.get_all(
+			"Delivery Note Item",
+			filters={"parent": self.original},
+			pluck="name",
+			parent_doctype="Delivery Note",
+		):
+			frappe.db.set_value("Delivery Note Item", row, "conversion_factor", 12)
+		note = self._return_note(3, 2)
+		self.assertEqual(flt(note.custom_damaged_goods[0].unit_cost), UNIT_COST * 12)
+		# ERPNext's own rate check refuses to submit a note with a faked factor, so book the loss from the draft.
+		order_return_inspection.book_damaged_goods(frappe.get_doc("Delivery Note", note.name))
+		_name, lines = self._journal_lines(note)
+		self.assertEqual(sum(flt(line.debit) for line in lines), 2 * UNIT_COST * 12)
 
 	def test_a_user_who_cannot_submit_cannot_finish(self):
 		self._delivered(5)
