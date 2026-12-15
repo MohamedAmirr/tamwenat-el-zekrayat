@@ -132,6 +132,10 @@ class IntegrationTestImportOrderNoSideEffects(IntegrationTestCase):
 	def test_order_query_requests_formatted_gateway_beside_exact_gateway(self):
 		self.assertIn("gateway formattedGateway manualPaymentGateway", orders._ORDER_QUERY)
 
+	def test_order_query_requests_the_note_and_not_custom_attributes(self):
+		self.assertRegex(orders._ORDER_QUERY, r"\n\s+note\n")
+		self.assertNotIn("customAttributes", orders._ORDER_QUERY)
+
 	def setUp(self):
 		self.account = make_shopify_account(f"Order Import {frappe.generate_hash(length=8)}")
 

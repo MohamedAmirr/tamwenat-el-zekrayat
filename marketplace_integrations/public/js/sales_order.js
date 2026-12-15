@@ -19,6 +19,7 @@
 		"marketplace_integrations.api.marketplace_outbound.get_order_edit_preview";
 	const ORDER_EDIT_METHOD = "marketplace_integrations.api.marketplace_outbound.edit_order";
 	const CANCEL_ORDER_METHOD = "marketplace_integrations.api.marketplace_outbound.cancel_order";
+	const REFUND_PLAN_METHOD = "marketplace_integrations.api.marketplace_outbound.get_cancel_refund_plan";
 	const CANCEL_CHOICE_METHOD = "marketplace_integrations.api.marketplace_outbound.get_shopify_cancel_choice";
 	const SKIP_PUSH_METHOD = "marketplace_integrations.api.marketplace_outbound.skip_shopify_cancel_push";
 	const MARKETPLACE_TAB_BREAK_FIELD = "custom_marketplace_order_tab";
@@ -550,11 +551,19 @@
 		frm.add_custom_button(__("Edit Order"), () => open_edit_order(frm));
 	}
 
+	// A returned order that was already closed but still holds a paid advance (the refund draft was deleted, or the
+	// refund was never made): Cancel Order is offered again to make a fresh refund draft (#563). Shopify's cancel and
+	// the close are skipped by the server when already done.
+	function is_closed_returned_with_advance(doc) {
+		return Boolean(doc) && doc.status === "Closed" && Boolean(Number(doc.custom_returned)) && Number(doc.advance_paid) > 0;
+	}
+
 	// Cancel Order (#501): the whole chain before pickup - carrier shipment, draft Delivery Note, Sales Order, then
 	// Shopify - stopping at the first failure. The server decides; this offers it and reports the result.
 	function can_offer_cancel_order(frm) {
 		const doc = frm.doc;
-		if (!is_shopify_sales_order(doc) || is_closed_or_cancelled(doc)) return false;
+		if (!is_shopify_sales_order(doc) || doc.status === "Cancelled") return false;
+		if (doc.status === "Closed" && !is_closed_returned_with_advance(doc)) return false;
 		return Boolean(
 			frappe.model.can_cancel("Sales Order") &&
 				frappe.model.can_read("Marketplace Order") &&
@@ -569,30 +578,50 @@
 		const done = (result.completed_labels || []).length
 			? `<p>${escape(__("Done:"))} ${escape((result.completed_labels || []).join(", "))}</p>`
 			: "";
+		const draft = result.refund_draft
+			? `<p>${escape(__("The refund draft {0} was sent to Accounts. They submit it and pay the customer.", [result.refund_draft]))}</p>`
+			: "";
 		return (
 			`<p>${escape(__("The cancellation stopped at: {0}", [stopped.label || ""]))}</p>` +
 			`<p>${escape(stopped.message || "")}</p>` +
 			done +
+			draft +
 			`<p>${escape(__("Everything before this step stays done. Press Cancel Order again to continue from this step."))}</p>`
 		);
 	}
 
-	function run_cancel_order(frm, values) {
+	function run_cancel_order(frm, values, plan) {
+		plan = plan || {};
+		const args = {
+			sales_order: frm.doc.name,
+			cancellation_reason: (values && values.cancellation_reason) || "",
+		};
+		if (plan.paid > 0 && !plan.refund_draft) {
+			args.refund_mode_of_payment = (values && values.refund_mode_of_payment) || "";
+			args.return_fee = (values && values.return_fee) || 0;
+		}
 		return frappe
 			.call({
 				method: CANCEL_ORDER_METHOD,
 				type: "POST",
-				args: { sales_order: frm.doc.name, cancellation_reason: (values && values.cancellation_reason) || "" },
+				args,
 				freeze: true,
-				freeze_message: __("Cancelling the order..."),
+				freeze_message: plan.returned ? __("Closing the order...") : __("Cancelling the order..."),
 			})
 			.then((r) => {
 				const result = r.message || {};
 				if (result.ok) {
-					frappe.show_alert({ message: __("The order was cancelled."), indicator: "green" });
+					frappe.show_alert({
+						message: plan.returned
+							? result.refund_draft
+								? __("The order was closed. A refund draft was sent to Accounts.")
+								: __("The order was closed.")
+							: __("The order was cancelled."),
+						indicator: "green",
+					});
 				} else {
 					frappe.msgprint({
-						title: __("The order was not fully cancelled"),
+						title: plan.returned ? __("The order was not closed yet") : __("The order was not fully cancelled"),
 						indicator: "orange",
 						message: cancel_order_result_message(result),
 					});
@@ -602,35 +631,135 @@
 			.catch(() => {});
 	}
 
-	function show_cancel_order_dialog(frm, option) {
+	// What Cancel Order explains before it runs: a returned order is closed (ERPNext cannot cancel it), a paid one is
+	// refunded first.
+	function cancel_order_warning(option, plan) {
+		if (plan.returned) {
+			return plan.paid > 0
+				? __(
+						"The goods came back. A refund draft is sent to Accounts, the order is cancelled on {0} and the Sales Order is closed, because ERPNext cannot cancel an order whose delivery and return are booked. This cannot be undone.",
+						[option.platform]
+				  )
+				: __(
+						"The goods came back. The order is cancelled on {0} and the Sales Order is closed, because ERPNext cannot cancel an order whose delivery and return are booked. This cannot be undone.",
+						[option.platform]
+				  );
+		}
+		const text = __(
+			"The shipment at the carrier is cancelled, the draft Delivery Note is deleted, the Sales Order is cancelled and the order is cancelled on {0}. This cannot be undone.",
+			[option.platform]
+		);
+		return plan.paid > 0
+			? text + " " + __("A refund draft is sent to Accounts first; the Sales Order is cancelled once they submit it (press Cancel Order again then).")
+			: text;
+	}
+
+	// The refund fields of a paid order: the paid amount, the Mode of Payment it is paid back from, the fee kept and what
+	// the customer gets (recomputed as the fee changes). The server re-checks every value.
+	function refund_fields(plan, on_fee_change) {
+		return [
+			{ fieldtype: "Currency", fieldname: "paid_amount", label: __("Paid amount"), read_only: 1, default: plan.paid },
+			{
+				fieldtype: "Select",
+				fieldname: "refund_mode_of_payment",
+				label: __("Refund from"),
+				options: (plan.modes || []).join("\n"),
+				reqd: 1,
+			},
+			{ fieldtype: "Currency", fieldname: "return_fee", label: __("Return fee"), default: 0, change: on_fee_change },
+			{ fieldtype: "Currency", fieldname: "customer_gets", label: __("Customer gets"), read_only: 1, default: plan.paid },
+			{ fieldtype: "HTML", fieldname: "refund_note", options: "" },
+		];
+	}
+
+	function refund_note_html(plan, fee, currency) {
+		const money = (value) => format_currency(value, currency);
+		return `<p class="text-muted">${frappe.utils.escape_html(
+			__(
+				"The customer is to be paid back {0} (paid {1} minus the return fee {2}). Accounts submit the refund draft and pay the money by hand.",
+				[money(plan.paid - fee), money(plan.paid), money(fee)]
+			)
+		)}</p>`;
+	}
+
+	// The fee typed in the dialog, or an error text when it cannot be refunded (the server refuses the same values).
+	function return_fee_problem(plan, fee) {
+		if (!(fee >= 0)) return __("The return fee cannot be negative.");
+		if (fee >= plan.paid) return __("The return fee must be less than the paid amount.");
+		return "";
+	}
+
+	function show_cancel_order_dialog(frm, option, plan) {
+		plan = plan || { returned: false, paid: 0, modes: [] };
+		// A refund draft already waits for Accounts (an earlier press): no refund fields, the chain just goes on.
+		const waiting = plan.paid > 0 && !!plan.refund_draft;
+		const paid = plan.paid > 0 && !waiting;
+		// A paid order needs a Mode of Payment to refund from; with none, say so instead of an unfillable required Select.
+		const no_modes = paid && !(plan.modes || []).length;
 		const fields = [
 			{
 				fieldtype: "HTML",
 				fieldname: "warning",
-				options: `<p>${frappe.utils.escape_html(
-					__(
-						"The shipment at the carrier is cancelled, the draft Delivery Note is deleted, the Sales Order is cancelled and the order is cancelled on {0}. This cannot be undone.",
-						[option.platform]
-					)
-				)}</p>`,
+				options: `<p>${frappe.utils.escape_html(cancel_order_warning(option, plan))}</p>`,
 			},
 		];
+		// Customer gets and the note follow the fee as it is typed; an invalid fee shows the note for 0.
+		const update_refund = () => {
+			const typed = Number(dialog.get_value("return_fee")) || 0;
+			const fee = return_fee_problem(plan, typed) ? 0 : typed;
+			dialog.set_value("customer_gets", plan.paid - fee);
+			dialog.fields_dict.refund_note.$wrapper.html(refund_note_html(plan, fee, frm.doc.currency));
+		};
+		if (waiting) {
+			fields.push({
+				fieldtype: "HTML",
+				fieldname: "refund_waiting",
+				options: `<p class="text-muted">${frappe.utils.escape_html(
+					__("Refund draft {0} is waiting for Accounts. Cancel Order continues without the refund fields.", [
+						plan.refund_draft,
+					])
+				)}</p>`,
+			});
+		} else if (no_modes) {
+			fields.push({
+				fieldtype: "HTML",
+				fieldname: "no_modes",
+				options: `<p class="text-danger">${frappe.utils.escape_html(
+					__(
+						"No Mode of Payment has an account for company {0}, so the payment cannot be refunded. Add the account to a Mode of Payment first.",
+						[plan.company || ""]
+					)
+				)}</p>`,
+			});
+		} else if (paid) {
+			fields.push(...refund_fields(plan, update_refund));
+		}
 		const reason = reason_field(option);
 		if (reason) fields.push(reason);
 		const dialog = new frappe.ui.Dialog({
 			title: __("Cancel Order"),
 			fields,
-			primary_action_label: __("Cancel Order"),
+			primary_action_label: plan.returned ? __("Close the Sales Order") : __("Cancel Order"),
 			primary_action(values) {
+				if (no_modes) return;
+				if (paid) {
+					const problem = return_fee_problem(plan, Number(values.return_fee) || 0);
+					if (problem) {
+						frappe.msgprint({ title: __("Return fee"), message: frappe.utils.escape_html(problem), indicator: "red" });
+						return;
+					}
+				}
 				dialog.hide();
-				run_cancel_order(frm, values);
+				run_cancel_order(frm, values, plan);
 			},
 			secondary_action_label: __("Not now"),
 			secondary_action() {
 				dialog.hide();
 			},
 		});
+		if (paid && !no_modes) update_refund();
 		dialog.show();
+		if (no_modes && dialog.get_primary_btn) dialog.get_primary_btn().prop("disabled", true);
 	}
 
 	function open_cancel_order(frm) {
@@ -639,16 +768,30 @@
 			.call({ method: OPTION_METHOD, type: "POST", args: { sales_order: name } })
 			.then((r) => {
 				const option = r.message;
-				if (!option || frm.doc.name !== name || option.state === "not_applicable") return;
-				if (option.state === "blocked" && !needs_no_dialog(option)) show_blocked_dialog(option);
-				else show_cancel_order_dialog(frm, option);
+				if (!option || frm.doc.name !== name || option.state === "not_applicable") return null;
+				if (option.state === "blocked" && !needs_no_dialog(option)) return show_blocked_dialog(option);
+				// The refund plan (paid amount, Modes of Payment, returned flag) is computed on the server.
+				return frappe
+					.call({ method: REFUND_PLAN_METHOD, type: "POST", args: { sales_order: name } })
+					.then((p) => {
+						if (frm.doc.name === name) show_cancel_order_dialog(frm, option, p.message);
+					});
 			})
 			.catch(() => {});
 	}
 
 	function add_cancel_order_button(frm) {
 		if (!can_offer_cancel_order(frm)) return;
-		frm.add_custom_button(__("Cancel Order"), () => open_cancel_order(frm));
+		const add = () => frm.add_custom_button(__("Cancel Order"), () => open_cancel_order(frm));
+		if (!is_closed_returned_with_advance(frm.doc)) return add();
+		// A closed returned order: only when no refund draft is already waiting for Accounts.
+		const name = frm.doc.name;
+		return frappe
+			.call({ method: REFUND_PLAN_METHOD, type: "POST", args: { sales_order: name } })
+			.then((p) => {
+				if (frm.doc.name === name && p && p.message && !p.message.refund_draft) add();
+			})
+			.catch(() => {});
 	}
 
 	// Create Shipment (one-step): the whole order's draft Delivery Note AND its Bosta shipment in one click
@@ -657,6 +800,7 @@
 	// The partial or reviewed shipment stays Create > Delivery Note.
 	const CREATE_SHIPMENT_METHOD = "marketplace_integrations.api.order_shipment.create_shipment";
 	const SHIPMENT_STATE_METHOD = "marketplace_integrations.api.order_shipment.shipment_state";
+	const CUSTOMER_NOTE_STATE_METHOD = "marketplace_integrations.api.order_shipment.customer_note_state";
 	// Exposed so a test can shorten the wait.
 	const SHIPMENT_TIMING = { poll_ms: 2000, limit: 30 };
 	// Mirrors BOSTA_EXCLUDED_PLATFORMS in integrations/bosta/constants.py (a test keeps the two equal).
@@ -762,12 +906,56 @@
 		return watch_shipment(frm, note, dialog, 0, wait);
 	}
 
-	function run_create_shipment(frm) {
+	// #567: an order with a Shopify customer note first offers to add it to the new Delivery Note as a comment.
+	// The server decides what is added (services/customer_note.py); the note is shown escaped and read-only.
+	// Without a note, or when the note cannot be read, the one-click flow below runs unchanged.
+	function start_create_shipment(frm) {
+		return frappe
+			.call({ method: CUSTOMER_NOTE_STATE_METHOD, args: { sales_order: frm.doc.name } })
+			.then(
+				(r) => (r && r.message) || {},
+				() => ({})
+			)
+			.then((state) => {
+				if (!state.has_note) return run_create_shipment(frm);
+				return show_customer_note_dialog(frm, state.note);
+			});
+	}
+
+	function show_customer_note_dialog(frm, note) {
+		const dialog = new frappe.ui.Dialog({
+			title: __("Create Shipment"),
+			fields: [
+				{
+					fieldtype: "HTML",
+					fieldname: "customer_note",
+					options: `<p class="text-muted">${frappe.utils.escape_html(__("Customer note"))}</p><p style="white-space: pre-wrap">${frappe.utils.escape_html(note || "")}</p>`,
+				},
+				{
+					fieldtype: "Check",
+					fieldname: "add_customer_note",
+					label: __("Add the customer note to the Delivery Note as a comment"),
+					default: 1,
+				},
+			],
+			primary_action_label: __("Create Shipment"),
+			primary_action(values) {
+				dialog.hide();
+				return run_create_shipment(frm, values.add_customer_note ? 1 : 0, true);
+			},
+		});
+		dialog.show();
+		return dialog;
+	}
+
+	function run_create_shipment(frm, add_customer_note, send_choice) {
+		const args = { sales_order: frm.doc.name };
+		if (send_choice) args.add_customer_note = add_customer_note;
 		return frappe
 			.call({
 				method: CREATE_SHIPMENT_METHOD,
 				type: "POST",
-				args: { sales_order: frm.doc.name },
+				args,
 				freeze: true,
 				freeze_message: __("Creating the Delivery Note..."),
 			})
@@ -798,7 +986,7 @@
 
 	function add_create_shipment_button(frm) {
 		if (!can_offer_create_shipment(frm)) return;
-		frm.add_custom_button(__("Create Shipment"), () => run_create_shipment(frm));
+		frm.add_custom_button(__("Create Shipment"), () => start_create_shipment(frm));
 	}
 
 	function add_cancel_button(frm, option) {
@@ -878,7 +1066,7 @@
 		if (typeof frm.set_intro !== "function") return;
 		frm.set_intro(
 			__(
-				"Items and quantities of a Noon order cannot be changed here. Use Mark as Out of Stock on an item row of this Sales Order, or cancel the Delivery Note, which stops at Awaiting Return until a Noon User or System Manager enters the returned quantities in Confirm Returned, and then amend it."
+				"Items and quantities of a Noon order cannot be changed here. Use Mark as Out of Stock on an item row of this Sales Order, or cancel the Delivery Note, which stops at Awaiting Return until a Noon User or System Manager confirms the goods are back with Confirm Returned, and then amend it."
 			),
 			"orange"
 		);
@@ -1085,9 +1273,15 @@
 			add_create_shipment_button,
 			can_offer_create_shipment,
 			run_create_shipment,
+			start_create_shipment,
+			show_customer_note_dialog,
 			SHIPMENT_TIMING,
 			can_offer_cancel_order,
+			open_cancel_order,
 			cancel_order_result_message,
+			show_cancel_order_dialog,
+			return_fee_problem,
+			refund_note_html,
 			can_offer_edit_order,
 			edit_order_alert,
 			is_shopify_sales_order,

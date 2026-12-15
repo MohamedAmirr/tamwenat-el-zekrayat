@@ -35,6 +35,7 @@ from marketplace_integrations.integrations.shopify.sync_start import (
 from marketplace_integrations.marketplace_integrations.doctype.marketplace_order.marketplace_order import (
 	compute_order_identity_key,
 )
+from marketplace_integrations.services.customer_note import post_sales_order_comment
 from marketplace_integrations.services.marketplace_order_reconciliation import (
 	schedule_first_syncs,
 	write_catch_up_summary,
@@ -64,6 +65,7 @@ query ShopifyOrder($id: ID!, $lineItemsFirst: Int!, $transactionsFirst: Int!, $r
     closed
     closedAt
     requiresShipping
+    note
     retailLocation { id name }
     shippingLines(first: $shippingLinesFirst) {
       pageInfo { hasNextPage }
@@ -297,7 +299,10 @@ def import_order(account, order_gid):
 		except (TypeError, ValueError):
 			return False
 
-	return upsert_marketplace_order(account.name, normalized, is_stale=is_stale)
+	marketplace_order = upsert_marketplace_order(account.name, normalized, is_stale=is_stale)
+	# After the order's last save in this path, on the row the upsert locked (#566).
+	post_sales_order_comment(marketplace_order)
+	return marketplace_order
 
 
 def cancel_order(account, order_gid, reason):

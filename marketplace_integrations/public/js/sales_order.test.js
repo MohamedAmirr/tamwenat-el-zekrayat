@@ -30,9 +30,13 @@ function load({
 	can_create_delivery_note = true,
 	shipment_result = { status: "sent", delivery_note: "DN-1", message: "Creating at Bosta" },
 	note_statuses = ["Created"],
+	customer_note = { has_note: false, note: "" },
+	note_state_fails = false,
+	refund_plan = { returned: false, paid: 0, modes: [] },
 	marketplace_summary = { name: "MO-1", platform: "Shopify", reference: "#SHOP-1", erpnext_sync_status: "Syncing", erpnext_sales_order: "" },
 } = {}) {
 	const calls = [];
+	const plan_calls = [];
 	const choice_calls = [];
 	const edit_calls = [];
 	const marketplace_calls = [];
@@ -46,6 +50,7 @@ function load({
 	const dialogs = [];
 	const handlers = {};
 	const shipment_calls = [];
+	const note_calls = [];
 	const routes = [];
 	const polls = [];
 	global.frappe = {
@@ -79,11 +84,22 @@ function load({
 				constructor(config) {
 					this.config = config;
 					this.hidden = false;
+					this.values = {};
+					(config.fields || []).forEach((f) => {
+						if (f.default !== undefined) this.values[f.fieldname] = f.default;
+					});
 					// Like Frappe, expose each field's wrapper (noon_invoice.js writes into fields_dict.body.$wrapper).
 					this.fields_dict = Object.fromEntries(
 						(config.fields || []).map((f) => [f.fieldname, { $wrapper: { html() {} } }])
 					);
 					dialogs.push(this);
+				}
+				get_value(name) {
+					return this.values[name];
+				}
+				set_value(name, value) {
+					this.values[name] = value;
+					return Promise.resolve();
 				}
 				add_custom_action(label, action) {
 					(this.custom_actions = this.custom_actions || []).push({ label, action });
@@ -131,6 +147,10 @@ function load({
 				}
 				return Promise.resolve({ message: { queued: true } });
 			}
+			if (opts.method.endsWith("order_shipment.customer_note_state")) {
+				note_calls.push(opts);
+				return note_state_fails ? Promise.reject(new Error("boom")) : Promise.resolve({ message: customer_note });
+			}
 			if (opts.method.endsWith("order_shipment.create_shipment")) {
 				shipment_calls.push(opts);
 				return Promise.resolve({ message: shipment_result });
@@ -143,6 +163,10 @@ function load({
 			}
 			if (opts.method.endsWith("get_create_defaults")) {
 				return defaults_fails ? Promise.reject(new Error("ineligible")) : Promise.resolve({ message: {} });
+			}
+			if (opts.method.endsWith("get_cancel_refund_plan")) {
+				plan_calls.push(opts);
+				return Promise.resolve({ message: refund_plan });
 			}
 			calls.push(opts);
 			if (opts.method.endsWith("get_platform_cancel_option")) {
@@ -174,7 +198,7 @@ function load({
 	const path = require.resolve("./sales_order.js");
 	delete require.cache[path];
 	const module_exports = require(path);
-	return { choice_calls, shipment_calls, routes, polls, calls, edit_calls, marketplace_calls, noon_calls, oos_calls, invoice_calls, confirms, required, alerts, msgprints, dialogs, handlers, module_exports };
+	return { plan_calls, choice_calls, shipment_calls, note_calls, routes, polls, calls, edit_calls, marketplace_calls, noon_calls, oos_calls, invoice_calls, confirms, required, alerts, msgprints, dialogs, handlers, module_exports };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -1077,6 +1101,83 @@ test("clicking Create Shipment posts only the Sales Order name, then waits for C
 	assert.deepEqual(routes, [["Form", "Delivery Note", "DN-1"]]);
 });
 
+// #567: an order with a Shopify customer note asks whether to add it to the new Delivery Note.
+test("an order without a note keeps the one-click flow: it asks once and sends no choice", async () => {
+	const { handlers, note_calls, shipment_calls, dialogs, module_exports } = load({
+		shopify_preview: { state: "not_applicable", changes: [], reasons: [] },
+	});
+	module_exports.SHIPMENT_TIMING.poll_ms = 1;
+	const frm = make_frm(shipment_doc());
+	await handlers["Sales Order"].refresh(frm);
+	await settle();
+	await shipment_button(frm).action();
+	await settle();
+	assert.equal(note_calls.length, 1);
+	assert.deepEqual(note_calls[0].args, { sales_order: "SAL-ORD-1" });
+	assert.equal(shipment_calls.length, 1);
+	assert.deepEqual(shipment_calls[0].args, { sales_order: "SAL-ORD-1" });
+	assert.equal(dialogs.filter((d) => d.config.title === "Create Shipment").length, 0);
+});
+
+test("an unreadable note state falls back to the one-click flow", async () => {
+	const { handlers, shipment_calls, module_exports } = load({
+		note_state_fails: true,
+		shopify_preview: { state: "not_applicable", changes: [], reasons: [] },
+	});
+	module_exports.SHIPMENT_TIMING.poll_ms = 1;
+	const frm = make_frm(shipment_doc());
+	await handlers["Sales Order"].refresh(frm);
+	await settle();
+	await shipment_button(frm).action();
+	await settle();
+	assert.equal(shipment_calls.length, 1);
+});
+
+test("an order with a note shows the escaped read-only note and a ticked checkbox before anything is created", async () => {
+	const note = "Call me <img src=x onerror=alert(1)>";
+	const { handlers, shipment_calls, dialogs } = load({
+		customer_note: { has_note: true, note },
+		shopify_preview: { state: "not_applicable", changes: [], reasons: [] },
+	});
+	const frm = make_frm(shipment_doc());
+	await handlers["Sales Order"].refresh(frm);
+	await settle();
+	await shipment_button(frm).action();
+	await settle();
+	assert.equal(shipment_calls.length, 0);
+	assert.equal(dialogs.length, 1);
+	const config = dialogs[0].config;
+	assert.equal(config.primary_action_label, "Create Shipment");
+	const html = config.fields.find((f) => f.fieldtype === "HTML").options;
+	assert.doesNotMatch(html, /<img/);
+	assert.match(html, /&lt;img src&#x3D;x onerror&#x3D;alert\(1\)&gt;/);
+	const check = config.fields.find((f) => f.fieldtype === "Check");
+	assert.equal(check.fieldname, "add_customer_note");
+	assert.equal(check.default, 1);
+	assert.equal(check.label, "Add the customer note to the Delivery Note as a comment");
+});
+
+test("the dialog sends the ticked or unticked choice with the create call", async () => {
+	for (const choice of [1, 0]) {
+		const { handlers, shipment_calls, dialogs, module_exports } = load({
+			customer_note: { has_note: true, note: "Ring twice" },
+			shopify_preview: { state: "not_applicable", changes: [], reasons: [] },
+		});
+		module_exports.SHIPMENT_TIMING.poll_ms = 1;
+		const frm = make_frm(shipment_doc());
+		await handlers["Sales Order"].refresh(frm);
+		await settle();
+		await shipment_button(frm).action();
+		await settle();
+		await dialogs[0].config.primary_action({ add_customer_note: choice });
+		await settle();
+		assert.equal(dialogs[0].hidden, true);
+		assert.equal(shipment_calls.length, 1);
+		assert.deepEqual(shipment_calls[0].args, { sales_order: "SAL-ORD-1", add_customer_note: choice });
+		assert.equal(shipment_calls[0].type, "POST");
+	}
+});
+
 test("a failed Bosta answer shows its escaped reason and opens the note", async () => {
 	const { handlers, msgprints, routes, module_exports } = load({
 		note_statuses: ["Failed"],
@@ -1264,4 +1365,191 @@ test("Mark as Resolved posts the order name, then reloads", async () => {
 	assert.deepEqual(calls[0].args, { sales_order: "SAL-ORD-1" });
 	assert.equal(frm.reloads, 1);
 	assert.equal(alerts.length, 1);
+});
+
+// Cancel Order refund fields (#563)
+const paid_plan = { returned: false, paid: 500, modes: ["Cash", "Bank"] };
+const shopify_option = () => eligible({ platform: "Shopify", cancellation_reasons: [] });
+const open_cancel = (plan, option = shopify_option(), load_options = {}) => {
+	const loaded = load({ option, ...load_options });
+	const frm = make_frm({ custom_marketplace_platform: "Shopify" });
+	loaded.module_exports.show_cancel_order_dialog(frm, option, plan);
+	return { ...loaded, frm, dialog: loaded.dialogs[loaded.dialogs.length - 1] };
+};
+const field_names = (dialog) => dialog.config.fields.map((f) => f.fieldname);
+
+test("a paid order's Cancel Order dialog has the refund fields, a required Refund from and the by-hand warning", () => {
+	const { dialog } = open_cancel(paid_plan);
+	assert.deepEqual(field_names(dialog), ["warning", "paid_amount", "refund_mode_of_payment", "return_fee", "customer_gets", "refund_note"]);
+	const by_name = Object.fromEntries(dialog.config.fields.map((f) => [f.fieldname, f]));
+	assert.equal(by_name.paid_amount.read_only, 1);
+	assert.equal(by_name.customer_gets.read_only, 1);
+	assert.equal(by_name.refund_mode_of_payment.reqd, 1);
+	assert.equal(by_name.refund_mode_of_payment.options, "Cash\nBank");
+	assert.equal(by_name.return_fee.default, 0);
+	assert.equal(dialog.get_value("customer_gets"), 500);
+});
+
+test("the Customer gets field follows the return fee and the fee is sent with the chosen mode", async () => {
+	const { dialog, calls } = open_cancel(paid_plan);
+	dialog.values.return_fee = 50;
+	dialog.config.fields.find((f) => f.fieldname === "return_fee").change();
+	assert.equal(dialog.get_value("customer_gets"), 450);
+
+	dialog.config.primary_action({ refund_mode_of_payment: "Cash", return_fee: 50 });
+	await settle();
+	const call = calls.find((c) => c.method.endsWith("cancel_order"));
+	assert.equal(call.args.refund_mode_of_payment, "Cash");
+	assert.equal(call.args.return_fee, 50);
+});
+
+test("a fee that is negative or not below the paid amount is refused in the dialog and nothing is sent", async () => {
+	for (const fee of [-1, 500, 600]) {
+		const { dialog, calls, msgprints } = open_cancel(paid_plan);
+		dialog.config.primary_action({ refund_mode_of_payment: "Cash", return_fee: fee });
+		await settle();
+		assert.equal(calls.filter((c) => c.method.endsWith("cancel_order")).length, 0);
+		assert.equal(msgprints.length, 1);
+		assert.equal(dialog.hidden, false);
+	}
+});
+
+test("an unpaid order's Cancel Order dialog has no refund fields and sends no refund arguments", async () => {
+	const { dialog, calls } = open_cancel({ returned: false, paid: 0, modes: [] });
+	assert.deepEqual(field_names(dialog), ["warning"]);
+	dialog.config.primary_action({});
+	await settle();
+	const call = calls.find((c) => c.method.endsWith("cancel_order"));
+	assert.deepEqual(call.args, { sales_order: "SAL-ORD-1", cancellation_reason: "" });
+});
+
+test("open_cancel_order asks the server for the refund plan before it shows the dialog", async () => {
+	const { module_exports, plan_calls, dialogs } = load({
+		option: shopify_option(),
+		refund_plan: paid_plan,
+	});
+	const frm = make_frm({ custom_marketplace_platform: "Shopify" });
+	await module_exports.open_cancel_order(frm);
+	assert.equal(plan_calls.length, 1);
+	assert.equal(plan_calls[0].method, "marketplace_integrations.api.marketplace_outbound.get_cancel_refund_plan");
+	assert.deepEqual(plan_calls[0].args, { sales_order: "SAL-ORD-1" });
+	assert.equal(dialogs.length, 1);
+});
+
+const closed_returned = (extra = {}) => ({
+	status: "Closed",
+	custom_marketplace_platform: "Shopify",
+	custom_returned: 1,
+	advance_paid: 500,
+	...extra,
+});
+
+test("a closed returned order that still holds a paid advance and has no refund draft gets Cancel Order again", async () => {
+	const { handlers, plan_calls } = load({
+		option: shopify_option(),
+		refund_plan: { ...paid_plan, returned: true, refund_draft: null },
+	});
+	const frm = make_frm(closed_returned());
+	handlers["Sales Order"].refresh(frm);
+	await settle();
+	assert.equal(plan_calls.length, 1);
+	assert.ok(frm.buttons.some((b) => b.label === "Cancel Order"));
+});
+
+test("a closed returned order with a refund draft waiting, no advance, or not returned gets no Cancel Order", async () => {
+	const waiting = load({
+		option: shopify_option(),
+		refund_plan: { ...paid_plan, returned: true, refund_draft: "ACC-PAY-1" },
+	});
+	const frm = make_frm(closed_returned());
+	waiting.handlers["Sales Order"].refresh(frm);
+	await settle();
+	assert.ok(!frm.buttons.some((b) => b.label === "Cancel Order"));
+
+	for (const extra of [{ advance_paid: 0 }, { custom_returned: 0 }]) {
+		const { handlers, plan_calls } = load({ option: shopify_option(), refund_plan: paid_plan });
+		const other = make_frm(closed_returned(extra));
+		handlers["Sales Order"].refresh(other);
+		await settle();
+		assert.equal(plan_calls.length, 0);
+		assert.ok(!other.buttons.some((b) => b.label === "Cancel Order"));
+	}
+});
+
+test("a returned order's dialog and success message say the order is closed, not cancelled", async () => {
+	const { dialog, calls, alerts } = open_cancel({ returned: true, paid: 0, modes: [] });
+	assert.match(dialog.config.fields[0].options, /Sales Order is closed/);
+	assert.equal(dialog.config.primary_action_label, "Close the Sales Order");
+	dialog.config.primary_action({});
+	await settle();
+	assert.ok(calls.find((c) => c.method.endsWith("cancel_order")));
+	assert.equal(alerts[0].message, "The order was closed.");
+});
+
+test("a paid order with no Mode of Payment account shows a message and an inert primary action, not a required Select", async () => {
+	const { dialog, calls } = open_cancel({ returned: false, paid: 500, modes: [], company: "TZ" });
+	assert.deepEqual(field_names(dialog), ["warning", "no_modes"]);
+	assert.match(dialog.config.fields[1].options, /No Mode of Payment has an account for company TZ/);
+	dialog.config.primary_action({});
+	await settle();
+	assert.equal(calls.filter((c) => c.method.endsWith("cancel_order")).length, 0);
+	assert.equal(dialog.hidden, false);
+});
+
+test("a paid order's dialog tells that a refund draft goes to Accounts", () => {
+	const { dialog } = open_cancel(paid_plan);
+	assert.match(dialog.config.fields[0].options, /refund draft is sent to Accounts/);
+	const returned = open_cancel({ ...paid_plan, returned: true }).dialog;
+	assert.match(returned.config.fields[0].options, /refund draft is sent to Accounts/);
+});
+
+test("a closed returned order with a refund draft says the draft was sent to Accounts", async () => {
+	const done = { ok: true, completed: ["refund", "platform", "close"], completed_labels: [], stopped: null, refund_draft: "ACC-PAY-1" };
+	const { dialog, alerts } = open_cancel({ ...paid_plan, returned: true }, shopify_option(), { request_result: done });
+	dialog.config.primary_action({ refund_mode_of_payment: "Cash", return_fee: 0 });
+	await settle();
+	assert.equal(alerts[0].message, "The order was closed. A refund draft was sent to Accounts.");
+});
+
+test("an ordinary order waiting for Accounts names the refund draft in the stopped message", async () => {
+	const waiting = {
+		ok: false,
+		completed: ["refund"],
+		completed_labels: ["Send the refund to Accounts"],
+		stopped: { step: "sales_order", label: "Cancel the Sales Order", message: "The refund is waiting for Accounts to submit it." },
+		refund_draft: "ACC-PAY-1",
+	};
+	const { dialog, msgprints } = open_cancel(paid_plan, shopify_option(), { request_result: waiting });
+	dialog.config.primary_action({ refund_mode_of_payment: "Cash", return_fee: 0 });
+	await settle();
+	assert.equal(msgprints.length, 1);
+	assert.match(msgprints[0].message, /ACC-PAY-1/);
+	assert.match(msgprints[0].message, /sent to Accounts/);
+});
+
+test("a refund draft already waiting for Accounts shows that and no refund fields, and sends no refund arguments", async () => {
+	const { dialog, calls } = open_cancel({ ...paid_plan, refund_draft: "ACC-PAY-1" });
+	assert.deepEqual(field_names(dialog), ["warning", "refund_waiting"]);
+	assert.match(dialog.config.fields[1].options, /ACC-PAY-1/);
+	dialog.config.primary_action({});
+	await settle();
+	const call = calls.find((c) => c.method.endsWith("cancel_order"));
+	assert.deepEqual(call.args, { sales_order: "SAL-ORD-1", cancellation_reason: "" });
+});
+
+test("the success alert of an ordinary order says cancelled even when a refund draft is waiting", async () => {
+	const done = { ok: true, completed: [], completed_labels: [], stopped: null, refund_draft: "ACC-PAY-1" };
+	const { dialog, alerts } = open_cancel(paid_plan, shopify_option(), { request_result: done });
+	dialog.config.primary_action({ refund_mode_of_payment: "Cash", return_fee: 0 });
+	await settle();
+	assert.equal(alerts[0].message, "The order was cancelled.");
+});
+
+test("a stopped returned order does not say it was not fully cancelled", async () => {
+	const stopped = { ok: false, completed: [], completed_labels: [], stopped: { step: "platform", label: "Cancel the order on Shopify", message: "Wait" } };
+	const { dialog, msgprints } = open_cancel({ returned: true, paid: 0, modes: [] }, shopify_option(), { request_result: stopped });
+	dialog.config.primary_action({});
+	await settle();
+	assert.equal(msgprints.length, 1);
+	assert.equal(msgprints[0].title, "The order was not closed yet");
 });

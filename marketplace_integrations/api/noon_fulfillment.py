@@ -131,8 +131,8 @@ def upload_delivery_note_invoice(
 
 def _authorize_confirm_returned(delivery_note):
 	"""Who may use Confirm Returned (#527): a Noon User or System Manager with document-level read on a Noon
-	Delivery Note. No Delivery Note write, cancel or Stock Entry right is needed: the service runs the cancels and the
-	write-off with a narrow ``ignore_permissions`` bypass, after this check."""
+	Delivery Note. No Delivery Note write or cancel right is needed: the service runs the cancels with a narrow
+	``ignore_permissions`` bypass, after this check."""
 	if not ({"Noon User", "System Manager"} & set(frappe.get_roles())):
 		frappe.throw(frappe._("Only a Noon User or System Manager can confirm returned goods."), frappe.PermissionError)
 	frappe.has_permission("Delivery Note", "read", doc=delivery_note, throw=True)
@@ -150,11 +150,11 @@ def get_return_lines(delivery_note: str):
 
 
 @frappe.whitelist(methods=["POST"])
-def confirm_returned(delivery_note: str, lines: str | list, write_off: int | bool = 0):
+def confirm_returned(delivery_note: str, lines: str | list):
 	"""Confirm Returned of a held note whose Noon shipment was cancelled (#527, #552): authorizes, then delegates (the service cancels
-	the note and its unpaid invoices and, when asked, writes the missing units off)."""
+	the note and its unpaid invoices)."""
 	_authorize_confirm_returned(delivery_note)
-	return delivery_note_shipment.confirm_returned(delivery_note, lines, write_off)
+	delivery_note_shipment.confirm_returned(delivery_note, lines)
 
 
 @frappe.whitelist(methods=["POST"])

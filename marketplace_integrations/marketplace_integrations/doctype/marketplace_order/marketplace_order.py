@@ -81,6 +81,9 @@ class MarketplaceOrder(Document):
 		if before:
 			self.expected_change_hash = before.get("expected_change_hash")
 			self.expected_change_scope = before.get("expected_change_scope")
+			# Customer note idempotency key (#566): same one-way rule; only
+			# services.customer_note.post_sales_order_comment writes it, straight to the database.
+			self.customer_note_comment_hash = before.get("customer_note_comment_hash")
 		if not self.flags.skip_sync_status_update:
 			from marketplace_integrations.services.sales_order_sync import (
 				set_sync_status_from_current_snapshot,

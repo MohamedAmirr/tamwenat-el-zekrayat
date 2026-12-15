@@ -41,7 +41,6 @@ refuses Submit-time creation unless ``catalog.fbpi_ready(account)`` says the sto
 import base64
 import html
 import json
-import math
 import re
 
 import frappe
@@ -937,34 +936,21 @@ def guard_cancel(doc):
 def _stock_lines(doc):
 	"""The posted stock lines of a note: a plain row, or for a Product Bundle row its Packed Items (what ERPNext's
 	``SellingController.get_item_list`` posts). Rows of items that are not stock items post nothing and are
-	left out. Each line: ``_dict(name, doctype, item_code, item_name, uom, conversion_factor, warehouse, qty,
-	serial_batch, precision)``."""
+	left out. Each line: ``_dict(name, item_code, item_name, uom, qty, precision)``."""
 	lines = []
 
-	def add(row, doctype, warehouse):
-		item = frappe.get_cached_value(
-			"Item", row.item_code, ["is_stock_item", "has_serial_no", "has_batch_no"], as_dict=True
-		)
-		if not item or not item.is_stock_item:
+	def add(row, doctype):
+		if not frappe.get_cached_value("Item", row.item_code, "is_stock_item"):
 			return
+		precision = frappe.get_precision(doctype, "qty")
 		lines.append(
 			frappe._dict(
 				name=row.name,
-				doctype=doctype,
 				item_code=row.item_code,
 				item_name=row.get("item_name") or row.item_code,
 				uom=row.get("uom"),
-				conversion_factor=flt(row.get("conversion_factor")) or 1,
-				warehouse=warehouse,
-				qty=flt(row.qty, frappe.get_precision(doctype, "qty")),
-				serial_batch=bool(
-					item.has_serial_no
-					or item.has_batch_no
-					or row.get("serial_and_batch_bundle")
-					or row.get("serial_no")
-					or row.get("batch_no")
-				),
-				precision=frappe.get_precision(doctype, "qty"),
+				qty=flt(row.qty, precision),
+				precision=precision,
 			)
 		)
 
@@ -974,9 +960,9 @@ def _stock_lines(doc):
 		if doc.has_product_bundle(row.item_code):
 			for packed in doc.get("packed_items") or []:
 				if packed.parent_detail_docname == row.name and packed.parent_item == row.item_code:
-					add(packed, "Packed Item", packed.warehouse or row.warehouse)
+					add(packed, "Packed Item")
 		else:
-			add(row, "Delivery Note Item", row.warehouse)
+			add(row, "Delivery Note Item")
 	return lines
 
 
@@ -1016,11 +1002,10 @@ def get_return_lines(delivery_note):
 	]
 
 
-def _check_returned(doc, lines, write_off):
-	"""The write-off plan (nothing is written): ``[(line, shortfall)]`` for the lines with a shortfall. Refuses
-	(``frappe.ValidationError``) a missing, unknown or repeated line, a returned quantity below 0 or above the shipped
-	one, a shortfall without the write-off, a write-off of a serial / batch line and a Company without a Stock
-	Adjustment Account or default cost center."""
+def _check_returned(doc, lines):
+	"""Refuses (``frappe.ValidationError``) a missing, unknown or repeated line and a returned quantity that is
+	not the shipped one: Confirm Returned only puts the whole note back in stock. A broken or missing unit is
+	adjusted afterwards by hand with a Stock Entry."""
 	posted = {line.name: line for line in _stock_lines(doc)}
 	sent = {}
 	if isinstance(lines, str):
@@ -1039,98 +1024,32 @@ def _check_returned(doc, lines, write_off):
 		sent[name] = entry.get("returned_qty")
 	if set(sent) != set(posted):
 		frappe.throw(_("The returned quantities do not match the lines of this Delivery Note."))
-	plan = []
 	for name, line in posted.items():
-		try:
-			if sent[name] is None or cstr(sent[name]).strip() == "":
-				raise ValueError  # a blank is not "none came back"
-			number = float(sent[name])
-			if not math.isfinite(number):
-				raise ValueError  # nan / inf
-			returned = flt(number, line.precision)
-		except (TypeError, ValueError):
-			frappe.throw(_("Returned quantity of {0} is not a number.").format(frappe.bold(escape_html(line.item_code))))
-		if returned < 0 or returned > line.qty:
+		# flt turns a blank or a non-number into 0, which never equals a shipped quantity
+		if flt(sent[name], line.precision) != line.qty:
 			frappe.throw(
-				_("Returned quantity of {0} must be between 0 and the shipped quantity ({1}).").format(
+				_("Returned quantity of {0} must equal the shipped quantity ({1}).").format(
 					frappe.bold(escape_html(line.item_code)), line.qty
 				)
 			)
-		shortfall = flt(line.qty - returned, line.precision)
-		if shortfall > 0:
-			plan.append((line, shortfall))
-	if plan and not write_off:
-		frappe.throw(
-			_("Some units did not come back. Tick Create Material Issue for broken/missing units, or enter the full shipped quantity.")
-		)
-	if write_off and plan:
-		for line, _shortfall in plan:
-			if line.serial_batch:
-				frappe.throw(
-					_("Item {0} has serial or batch numbers: write off its missing units by hand with a Stock Entry.").format(
-						frappe.bold(escape_html(line.item_code))
-					)
-				)
-		accounts = frappe.db.get_value("Company", doc.company, ["stock_adjustment_account", "cost_center"], as_dict=True)
-		if not accounts or not accounts.stock_adjustment_account or not accounts.cost_center:
-			frappe.throw(
-				_("Company {0} needs a Stock Adjustment Account and a Default Cost Center to write off units.").format(
-					frappe.bold(escape_html(doc.company))
-				)
-			)
-	return plan
 
 
-def _write_off(doc, plan):
-	"""Insert and submit the Material Issue for the units that did not come back (``plan`` from
-	``_check_returned``), on the Company's Stock Adjustment Account and default cost center whatever the Item says
-	(ERPNext 16.51.1 would otherwise default them from the Item). Returns the Stock Entry."""
-	accounts = frappe.db.get_value("Company", doc.company, ["stock_adjustment_account", "cost_center"], as_dict=True)
-	entry = frappe.new_doc("Stock Entry")
-	entry.stock_entry_type = "Material Issue"
-	entry.purpose = "Material Issue"
-	entry.company = doc.company
-	entry.remarks = _("Units of Delivery Note {0} that did not come back after Noon cancelled the shipment.").format(doc.name)
-	for line, shortfall in plan:
-		entry.append(
-			"items",
-			{
-				"item_code": line.item_code,
-				"s_warehouse": line.warehouse,
-				"qty": shortfall,
-				"uom": line.uom,
-				# a Packed Item's qty is in its stock UOM; the Delivery Note Item's is in its sales UOM
-				"conversion_factor": 1 if line.doctype == "Packed Item" else line.conversion_factor,
-				"expense_account": accounts.stock_adjustment_account,
-				"cost_center": accounts.cost_center,
-			},
-		)
-	# Permission bypass (narrow): ``api/noon_fulfillment.confirm_returned`` authorized the caller (Noon User or
-	# System Manager, read on the note), who may hold no Stock Entry rights.
-	entry.flags.ignore_permissions = True
-	entry.insert()
-	entry.submit()
-	return entry
-
-
-def confirm_returned(delivery_note, lines, write_off):
+def confirm_returned(delivery_note, lines):
 	"""Confirm Returned of a held note (the API authorized the caller). The goods are back: ONE transaction
-	cancels the unpaid linked Sales Invoices and the note (stock back in), then, when ``write_off`` and some
-	units did not come back, writes them off with a Material Issue. Any failure rolls it all back (the note stays
-	held) and shows the escaped reason. After the commit: ``after_cancelled``. Returns ``{"stock_entry"}``.
+	cancels the unpaid linked Sales Invoices and the note (stock back in). Any failure rolls it all back (the note
+	stays held) and shows the escaped reason. After the commit: ``after_cancelled``.
 
 	``lines`` is ``[{"name", "returned_qty"}]`` for every line of ``get_return_lines``. Commit, then lock the
 	note as the next statement (MariaDB snapshot isolation); a second call finds it cancelled and is refused."""
 	from marketplace_integrations.services import carrier_shipments
 
-	write_off = bool(cint(write_off))
 	frappe.db.commit()
 	_held_note(delivery_note, lock=True)
 	doc = frappe.get_doc("Delivery Note", delivery_note)
 	try:
 		if not noon_order_name(doc):
 			frappe.throw(_("This Delivery Note is not a Noon shipment."))
-		plan = _check_returned(doc, lines, write_off)
+		_check_returned(doc, lines)
 	except Exception:
 		frappe.db.commit()
 		raise
@@ -1147,11 +1066,6 @@ def confirm_returned(delivery_note, lines, write_off):
 		# of ours (a person's Cancel, the cascade) never cancels the Sales Order, however it is confirmed here.
 		doc.flags.cancelled_by_carrier = cancelled_by_noon(doc)
 		doc.cancel()
-		entry = _write_off(doc, plan) if write_off and plan else None
-		if entry:
-			doc.add_comment(
-				"Comment", _("Units that did not come back were written off with Stock Entry {0}.").format(entry.name)
-			)
 	except Exception as exc:
 		frappe.db.rollback()
 		if not isinstance(exc, frappe.ValidationError):
@@ -1159,12 +1073,11 @@ def confirm_returned(delivery_note, lines, write_off):
 		frappe.clear_messages()
 		reason = escape_html(strip_html_tags(cstr(exc)).strip()[:300]) or exc.__class__.__name__
 		frappe.throw(
-			_("The Delivery Note was not cancelled and nothing was written off: {0}").format(reason),
+			_("The Delivery Note was not cancelled: {0}").format(reason),
 			title=_("Noon shipment"),
 		)
 	frappe.db.commit()
 	after_cancelled(delivery_note)
-	return {"stock_entry": entry.name if entry else None}
 
 
 # ---------------------------------------------------------------------------

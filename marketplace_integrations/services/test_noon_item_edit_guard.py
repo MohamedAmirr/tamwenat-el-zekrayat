@@ -66,6 +66,7 @@ class IntegrationTestNoonItemEditGuard(IntegrationTestNoonFulfillmentBase):
 			[
 				"marketplace_integrations.integrations.bosta.statuses.keep_stored_summary",
 				"marketplace_integrations.services.order_attention.keep_stored_attention",
+				"marketplace_integrations.services.order_returned.keep_stored_returned",
 				"marketplace_integrations.services.sales_order_delivery.sync_earliest_delivery_date",
 			],
 		)
