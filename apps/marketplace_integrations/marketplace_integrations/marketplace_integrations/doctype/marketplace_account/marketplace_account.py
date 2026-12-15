@@ -99,6 +99,32 @@ def shipping_account_problem(account_name, company):
 	return None
 
 
+def return_fee_account_problem(account_name, company):
+	"""Why ``account_name`` cannot receive the return fee kept when a paid Shopify order is refunded (#563), or None
+	when it can. Same checks as ``shipping_account_problem``: a usable Income account of the Company. Shared by
+	Marketplace Account validation and the refund preflight (the account can change after the account was saved)."""
+	values = frappe.db.get_value(
+		"Account", account_name, ["company", "is_group", "disabled", "root_type"], as_dict=True
+	)
+	if not values:
+		return _("Return Fee Income Account {0} does not exist.").format(account_name)
+	if not company:
+		return _("Set the ERPNext Company before choosing the Return Fee Income Account.")
+	if values.company != company:
+		return _("Return Fee Income Account {0} does not belong to Company {1}.").format(
+			account_name, company
+		)
+	if values.is_group:
+		return _("Return Fee Income Account {0} is a group account; choose a leaf account.").format(
+			account_name
+		)
+	if values.disabled:
+		return _("Return Fee Income Account {0} is disabled.").format(account_name)
+	if values.root_type != "Income":
+		return _("Return Fee Income Account {0} must be an Income account.").format(account_name)
+	return None
+
+
 def clearing_account_problem(account_name, company):
 	"""Why ``account_name`` cannot be the clearing account of a mirrored Shopify payment, or None when it can.
 
@@ -181,6 +207,7 @@ class MarketplaceAccount(Document):
 		self.validate_connection()
 		self.validate_warehouse()
 		self.validate_shipping_account()
+		self.validate_return_fee_account()
 		self.validate_payment_gateways()
 		self.validate_shipping_method_rules()
 		# validate_shopify_account() must run BEFORE validate_unique_account_identity():
@@ -270,6 +297,15 @@ class MarketplaceAccount(Document):
 		if self.platform != "Shopify" or not self.erpnext_shipping_account:
 			return
 		problem = shipping_account_problem(self.erpnext_shipping_account, self.erpnext_company)
+		if problem:
+			frappe.throw(problem)
+
+	def validate_return_fee_account(self):
+		"""The Shopify return fee income account must be a usable Income account of this account's Company (see
+		``return_fee_account_problem()``)."""
+		if self.platform != "Shopify" or not self.erpnext_return_fee_account:
+			return
+		problem = return_fee_account_problem(self.erpnext_return_fee_account, self.erpnext_company)
 		if problem:
 			frappe.throw(problem)
 

@@ -245,7 +245,14 @@ doc_events = {
 		"before_submit": "marketplace_integrations.services.carrier_shipments.require_shipment_created",
 	},
 	"Sales Invoice": {**_RECHECK_EVENTS, **_PLATFORM_NAMING},
-	"Payment Entry": _RECHECK_EVENTS,
+	"Payment Entry": {
+		# #563: a Cancel Order refund draft is made by a sales user; when Accounts submits it, the original Receive entries are
+		# freed and linked to it (services/order_refund.py). Only entries it made (is_refund_entry) are touched; a failure
+		# stops the submit.
+		"on_submit": [_RECHECK_HANDLER, "marketplace_integrations.services.order_refund.link_on_submit"],
+		"on_cancel": _RECHECK_HANDLER,
+		"on_trash": _RECHECK_HANDLER,
+	},
 	# #368: Noon has no order update, so item rows of a submitted Noon Sales Order are locked. The check
 	# is on the rows because update_child_qty_rate changes them before it saves the parent.
 	# #500: the same rows are locked for Shopify orders from the pickup on (a submitted Delivery Note exists), and
