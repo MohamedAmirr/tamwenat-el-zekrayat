@@ -103,6 +103,16 @@
 				color: "red",
 				tip: __("A delivery attempt failed. Next step: follow up with Bosta."),
 			},
+			returned: {
+				label: __("Returned"),
+				color: "gray",
+				tip: __("Everything that was delivered came back, sound or damaged. Nothing left to do."),
+			},
+			partly_returned: {
+				label: __("Partly returned"),
+				color: "orange",
+				tip: __("Some of the goods came back or were reported damaged. Next step: wait for the rest of the goods to come back, or for the order to be closed."),
+			},
 			waiting_for_stock: {
 				label: __(WAITING_FOR_STOCK),
 				color: "red",
@@ -138,6 +148,17 @@
 				label: __("Pay on delivery"),
 				color: "gray",
 				tip: __("Not paid yet. Next step: collect the payment when the parcel is delivered."),
+			},
+			// #572: the refund of returned goods (a Payment Entry made for the return note).
+			refund_waiting: {
+				label: __("Refund waiting for Accounts"),
+				color: "orange",
+				tip: __("Goods came back and a refund draft was made. Next step: Accounts submits the refund and pays the customer."),
+			},
+			refunded: {
+				label: __("Refunded"),
+				color: "gray",
+				tip: __("The customer was refunded for the returned goods. Nothing to collect."),
 			},
 		};
 	}

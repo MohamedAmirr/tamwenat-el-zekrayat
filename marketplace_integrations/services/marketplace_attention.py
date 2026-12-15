@@ -45,7 +45,8 @@ Problem sources (``problem_type``):
 - Noon Return Unlinked (#164): one row per Noon Return with no Marketplace
   Order (no exact order_nr match, see integrations/noon/returns.py).
 - Carrier Return Review (#411, #415): one row per draft Sales Return a returned carrier shipment created,
-  with ``role`` "Stock User" (informational); it clears when the return is submitted or cancelled.
+  with ``role`` "Stock User" (informational); it clears when the return is submitted, cancelled or closed as
+  fully damaged (#571).
 - Carrier Creation Problem / Cancelled / Exception / Return / Status Stale: one row per carrier Delivery
   Note (epic #413) whose create failed or has an unknown result, that the carrier cancelled, that is in an
   exception or returned state (the adapter's ``problem_states``), or that the carrier has not updated for
@@ -686,7 +687,9 @@ def _collect_carrier_items(problem_type=None):
 			row.return_against
 			for row in frappe.get_all(
 				"Delivery Note",
-				filters={"return_against": ["in", [r.name for r in rows]], "docstatus": 1},
+				# a submitted return, or a draft closed as fully damaged (#571), is the return that was waited for
+				filters={"return_against": ["in", [r.name for r in rows]], "docstatus": ["<", 2]},
+				or_filters=[["docstatus", "=", 1], ["custom_inspection_closed", "=", 1]],
 				fields=["return_against"],
 				limit_page_length=0,
 			)
@@ -938,7 +941,13 @@ def _collect_carrier_return_reviews():
 		return []
 	rows = frappe.get_list(
 		"Delivery Note",
-		filters={"is_return": 1, "docstatus": 0, "custom_return_source": ["in", sources]},
+		filters={
+			"is_return": 1,
+			"docstatus": 0,
+			# #571: a draft closed as fully damaged was inspected, like a submitted return
+			"custom_inspection_closed": 0,
+			"custom_return_source": ["in", sources],
+		},
 		fields=["name", "return_against", "creation"],
 		limit_page_length=0,
 	)
