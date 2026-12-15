@@ -32,6 +32,7 @@ the remarks). The currency and type of both accounts are set on the draft from t
 Mode of Payment and the fee, which are checked.
 """
 
+import json
 import math
 
 import frappe
@@ -310,35 +311,17 @@ def refund_order(sales_order, mode_of_payment, return_fee):
 	# more (493.79 against 494). Checked against the order's rounding by validate_refund.
 	rounding = plan["rounding"]
 	cost_center = frappe.get_cached_value("Company", company, "cost_center")
-	today = getdate()
 
-	pay = frappe.new_doc("Payment Entry")
-	pay.payment_type = "Pay"
-	pay.company = company
-	pay.posting_date = today
-	pay.reference_no = order.name
-	pay.reference_date = today
-	pay.party_type = "Customer"
-	pay.party = order.customer
-	pay.mode_of_payment = mode_of_payment
-	pay.paid_from = mode_account(mode_of_payment, company)
-	pay.paid_to = party_account
-	pay.paid_amount = flt(plan["paid"] - fee, precision)
-	pay.received_amount = pay.paid_amount
-	pay.custom_marketplace_order = order.get("custom_marketplace_order")
-	# custom_remarks keeps ERPNext's validate from replacing the text with its generated remarks.
-	pay.custom_remarks = 1
-	pay.remarks = _("Refund of Sales Order {0}, requested by {1}").format(order.name, requester)
+	deductions = []
 	if fee:
-		pay.append(
-			"deductions",
+		deductions.append(
 			{
 				"account": account.erpnext_return_fee_account,
 				"cost_center": cost_center,
 				# A Pay entry debits a deduction, so the negative amount credits the fee income account.
 				"amount": -fee,
 				"description": _("Return fee of Sales Order {0}").format(order.name),
-			},
+			}
 		)
 	if rounding:
 		round_off_account, round_off_cost_center = frappe.get_cached_value(
@@ -350,15 +333,58 @@ def refund_order(sales_order, mode_of_payment, return_fee):
 					"Company {0} has no Round Off Account, which the refund needs to book the {1} rounding difference of the payment."
 				).format(company, abs(rounding))
 			)
-		pay.append(
-			"deductions",
+		deductions.append(
 			{
 				"account": round_off_account,
 				"cost_center": round_off_cost_center or cost_center,
 				"amount": rounding,
 				"description": _("Rounding difference of Sales Order {0}").format(order.name),
-			},
+			}
 		)
+	pay = insert_refund_draft(
+		order,
+		mode_of_payment=mode_of_payment,
+		paid_from=mode_account(mode_of_payment, company),
+		paid_to=party_account,
+		paid_amount=flt(plan["paid"] - fee, precision),
+		remarks=_("Refund of Sales Order {0}, requested by {1}").format(order.name, requester),
+		deductions=deductions,
+	)
+	_ask_accounts(pay.name, order.name, requester)
+	frappe.clear_messages()
+	return pay.name
+
+
+def insert_refund_draft(
+	order, *, mode_of_payment, paid_from, paid_to, paid_amount, remarks, deductions=(), return_note=None
+):
+	"""Insert the DRAFT Pay Payment Entry that refunds (part of) the payment of a Shopify order and return the document.
+	The one builder behind Cancel Order's ``refund_order`` and the refund of returned goods
+	(``order_return_refund.refund_returned_goods``, which passes ``return_note``, the marker of that refund). The caller
+	has authorized the refund and computed every amount; only the insert skips the permission check (see the module
+	docstring). ``mode_of_payment`` may be blank (Accounts picks one before submitting)."""
+	today = getdate()
+	pay = frappe.new_doc("Payment Entry")
+	pay.payment_type = "Pay"
+	pay.company = order.company
+	pay.posting_date = today
+	pay.reference_no = order.name
+	pay.reference_date = today
+	pay.party_type = "Customer"
+	pay.party = order.customer
+	pay.mode_of_payment = mode_of_payment
+	pay.paid_from = paid_from
+	pay.paid_to = paid_to
+	pay.paid_amount = paid_amount
+	pay.received_amount = pay.paid_amount
+	pay.custom_marketplace_order = order.get("custom_marketplace_order")
+	if return_note:
+		pay.custom_return_delivery_note = return_note
+	# custom_remarks keeps ERPNext's validate from replacing the text with its generated remarks.
+	pay.custom_remarks = 1
+	pay.remarks = remarks
+	for row in deductions:
+		pay.append("deductions", row)
 	# ERPNext's set_missing_values calls get_account_details (which runs frappe.has_permission("Payment Entry",
 	# throw=True), not covered by ignore_permissions) unless the currency and type of both accounts are already set, so
 	# they are set here from the Account rows. No user switch: the session stays the requester's, who owns the draft.
@@ -369,9 +395,7 @@ def refund_order(sales_order, mode_of_payment, return_fee):
 		pay.set(f"{side}_account_currency", currency)
 		pay.set(f"{side}_account_type", account_type or "")
 	pay.insert(ignore_permissions=True)
-	_ask_accounts(pay.name, order.name, requester)
-	frappe.clear_messages()
-	return pay.name
+	return pay
 
 
 def _ask_accounts(payment_entry, sales_order, requester):
@@ -412,6 +436,12 @@ def link_on_submit(doc, method=None):
 	from the Sales Order and link them to the refund by Payment Reconciliation, as the submitting user (nothing is
 	elevated). Any failure raises, which stops the submit and leaves the draft a draft (the safer choice: a submitted
 	refund that is not linked would leave the order's advance unreleased and show as a Payment Excess)."""
+	# A refund of returned goods is told by its marker, not by ``reference_no`` (Accounts may edit the "Cheque/Reference
+	# No" field of the draft). Its linking is only for case A; a case B refund is linked to its Credit Note by ERPNext.
+	if doc.get("custom_return_delivery_note"):
+		if doc.payment_type == "Pay" and doc.party_type == "Customer":
+			link_partial_on_submit(doc)
+		return
 	if not is_refund_entry(doc):
 		return
 	sales_order = doc.reference_no
@@ -427,9 +457,18 @@ def link_on_submit(doc, method=None):
 				"The payments of Sales Order {0} changed after this refund was drafted. Delete this draft and press Cancel Order again."
 			).format(sales_order)
 		)
-	if any(_allocations(entry, sales_order)[1] for entry in plan["entries"]):
+	_refuse_conflicting_documents(sales_order, plan["entries"])
+	_free_payments(sales_order, plan["entries"])
+	_link_to_payments(doc, plan["entries"], doc.paid_to, doc.company)
+	frappe.clear_messages()
+	close_assignments(doc.name)
+
+
+def _refuse_conflicting_documents(sales_order, entries):
+	"""Refuse when a payment of ``entries`` also covers another document, or a Journal Entry or another Payment Entry is
+	linked to the order. Re-checked at submit: they may have been linked since the draft."""
+	if any(_allocations(entry, sales_order)[1] for entry in entries):
 		frappe.throw(_("This payment also covers another document. Refund it from Accounts."))
-	# Re-checked here: a Journal Entry or another Payment Entry may have been linked to the order since the draft.
 	journal = _linked_journal_entry(sales_order)
 	if journal:
 		frappe.throw(
@@ -444,7 +483,7 @@ def link_on_submit(doc, method=None):
 			"reference_name": sales_order,
 			"docstatus": ["<", 2],
 			"parenttype": "Payment Entry",
-			"parent": ["not in", plan["entries"]],
+			"parent": ["not in", entries],
 		},
 		pluck="parent",
 		limit=1,
@@ -456,14 +495,54 @@ def link_on_submit(doc, method=None):
 			).format(others[0])
 		)
 
+
+def _free_payments(sales_order, entries):
+	"""Free the Receive entries from the Sales Order (they stay submitted) and refresh the order's advance."""
 	from erpnext.accounts.utils import unlink_ref_doc_from_payment_entries
 
 	order = frappe.get_doc("Sales Order", sales_order)
 	# One entry at a time, so only the refunded payments are unlinked.
-	for entry in plan["entries"]:
+	for entry in entries:
 		unlink_ref_doc_from_payment_entries(order, payment_name=entry)
 	order.set_total_advance_paid()
-	_link_to_payments(doc, plan["entries"], doc.paid_to, doc.company)
+
+
+def link_partial_on_submit(doc):
+	"""``link_on_submit`` of a refund of returned goods (it carries ``custom_return_delivery_note``, #572): the refund
+	pays back only part of what the customer paid. Same guards as the full version except that the credit need not equal
+	the amount debited; it is refused only when it is MORE than the customer paid. Then the order's Receive entries are
+	freed (whole entries, as in the full version), their names are written to ``custom_linked_payments``, and the refund
+	is reconciled against them, in creation order, for exactly its own amount. What is left stays an unallocated payment
+	of the customer (``order_return_refund.settle_returned_order`` books it). A failure raises: the draft stays a draft.
+	The Sales Order is the marker note's (``order_of_refund``); an order with a submitted Sales Invoice (case B) is left
+	to ERPNext's own link to the Credit Note."""
+	from marketplace_integrations.services import order_return_refund
+
+	sales_order = order_return_refund.order_of_refund(doc)
+	if not sales_order or order_return_refund._has_submitted_invoice(sales_order):
+		return
+	frappe.db.get_value("Sales Order", sales_order, "name", for_update=True)
+	plan = refund_plan(sales_order)
+	debited = flt(
+		flt(doc.paid_amount) - sum(flt(row.amount) for row in doc.get("deductions") or []), _precision()
+	)
+	if not plan["entries"] or debited > plan["paid"] + 0.01:
+		frappe.throw(
+			_(
+				"The payments of Sales Order {0} changed after this refund was drafted, or the refund is more than the customer paid. Delete this draft or change its amount."
+			).format(sales_order)
+		)
+	for entry in plan["entries"]:
+		if frappe.db.get_value("Payment Entry", entry, "party") != doc.party:
+			frappe.throw(
+				_(
+					"Payment Entry {0} was made by another party than the customer of this refund. Nothing was done."
+				).format(entry)
+			)
+	_refuse_conflicting_documents(sales_order, plan["entries"])
+	doc.db_set("custom_linked_payments", json.dumps(plan["entries"]), update_modified=False)
+	_free_payments(sales_order, plan["entries"])
+	_link_to_payments(doc, plan["entries"], doc.paid_to, doc.company, amount=debited)
 	frappe.clear_messages()
 	close_assignments(doc.name)
 
@@ -476,10 +555,17 @@ def close_assignments(payment_entry):
 	close_all_assignments("Payment Entry", payment_entry, ignore_permissions=True)
 
 
-def _link_to_payments(pay, entries, party_account, company):
+def _link_to_payments(pay, entries, party_account, company, amount=None):
 	"""ERPNext's Payment Reconciliation, once per original entry (exact name filters, so the shared marketplace
-	customer's other entries are never touched): each Receive entry is allocated against the refund entry."""
+	customer's other entries are never touched): each Receive entry is allocated against the refund entry.
+
+	With ``amount`` (a refund that pays back only part of what was paid) the entries, in the order given, are allocated
+	for exactly that amount in total: an entry is skipped once it is used up, and the allocation of the last one is cut
+	to what is left, so the rest stays unallocated on the customer."""
+	remaining = flt(amount, _precision()) if amount is not None else None
 	for entry in entries:
+		if remaining is not None and remaining <= 0:
+			break
 		reconciliation = frappe.new_doc("Payment Reconciliation")
 		reconciliation.company = company
 		reconciliation.party_type = "Customer"
@@ -495,4 +581,8 @@ def _link_to_payments(pay, entries, party_account, company):
 				_("Payment Entry {0} could not be linked to the refund entry {1}.").format(entry, pay.name)
 			)
 		reconciliation.allocate_entries({"invoices": invoices, "payments": payments})
+		if remaining is not None:
+			for row in reconciliation.allocation:
+				row.allocated_amount = flt(min(flt(row.allocated_amount), remaining), _precision())
+				remaining = flt(remaining - flt(row.allocated_amount), _precision())
 		reconciliation.reconcile()
