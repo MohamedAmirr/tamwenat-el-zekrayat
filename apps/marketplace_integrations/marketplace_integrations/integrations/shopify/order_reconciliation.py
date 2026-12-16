@@ -171,9 +171,39 @@ def unreflected_refund_ids(order):
 	if not current:
 		return []
 	known = _baseline_refund_ids(order)
-	if known is None:
-		return current
-	return [refund_id for refund_id in current if refund_id not in set(known)]
+	unreflected = current if known is None else [r for r in current if r not in set(known)]
+	if not unreflected:
+		return []
+	# A refund this app recorded itself (#572, #573: no money, no lines) is not evidence of anything on Shopify.
+	own = own_refund_ids(order)
+	return [refund_id for refund_id in unreflected if refund_id not in own]
+
+
+def own_refund_ids(order):
+	"""Ids of the Shopify refunds this app recorded for the order (``marketplace_outbound.record_shopify_refund``, a
+	record only refund of returned goods), read from its Success ``Order Action`` rows. Empty for an unsaved order."""
+	name = getattr(order, "name", None)
+	if not name:
+		return set()
+	ids = set()
+	for log in frappe.get_all(
+		"Marketplace Sync Log",
+		filters={
+			"marketplace_order": name,
+			"sync_type": "Order Action",
+			"status": "Success",
+			"request_data": ["like", "%shopify_refund_record%"],
+		},
+		fields=["response_data"],
+		limit_page_length=0,
+	):
+		try:
+			data = frappe.parse_json(log.response_data)
+		except (TypeError, ValueError):
+			continue
+		if isinstance(data, dict) and data.get("refund_id"):
+			ids.add(cstr(data["refund_id"]))
+	return ids
 
 
 def _baseline_refund_ids(order):

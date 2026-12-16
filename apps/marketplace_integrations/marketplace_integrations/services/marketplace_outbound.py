@@ -52,6 +52,11 @@ TALABAT_CANCELLABLE_STATUSES = {"RECEIVED", "UPDATE_CART"}
 
 _ORDER_ACTION_CANCEL = "platform_cancel"
 _ORDER_ACTION_EDIT = "shopify_order_edit"
+# #572, #573: the refund of returned goods recorded on Shopify, and the Shopify cancel of a returned order that Shopify
+# refused or did not confirm. Needs Attention reads the Error rows of both (``marketplace_attention``).
+ORDER_ACTION_REFUND = "shopify_refund_record"
+ORDER_ACTION_RETURNED_CANCEL = "shopify_returned_cancel"
+REFUND_RECORDED_MARKER = "custom_shopify_refund_recorded_on"
 _EDIT_IN_FLIGHT = "in_flight"
 _EDIT_COMPLETED = "completed"
 
@@ -611,6 +616,71 @@ def request_platform_cancel(sales_order, cancellation_reason=None):
 		"job_id": raw_order.get("job_id") if isinstance(raw_order, dict) else None,
 		"job_pending": False,
 	}
+
+
+def record_shopify_refund(sales_order, payment_entry):
+	"""Record the refund Payment Entry ``payment_entry`` on the Shopify order of ``sales_order`` (#572, #573).
+
+	Records only: Shopify gets ``refundCreate`` with no transactions, so no money moves there (ERPNext holds the real
+	payout). Once per Payment Entry: the marker ``Payment Entry.custom_shopify_refund_recorded_on`` is set after
+	Shopify accepted, and a second call finds it and sends nothing (``already_recorded``); the Shopify order id plus
+	the Payment Entry name is also the idempotency key, so a call that Shopify accepted but whose answer was lost, or two concurrent calls, still
+	record one refund. No row lock is held over the HTTP call for that reason. Writes an ``Order Action`` Success row,
+	or an Error row before re-raising (the marker stays unset, so a retry calls Shopify again).
+
+	COMMITS the caller's open transaction (before and after the call), so callers must not invoke it in the middle
+	of a transaction that must stay open.
+	"""
+	sales_order = _as_sales_order(sales_order)
+	marketplace_order = sales_order.get("custom_marketplace_order")
+	if not marketplace_order:
+		frappe.throw(_("Sales Order {0} is not linked to a marketplace order.").format(sales_order.name))
+	frappe.db.commit()
+	order = frappe.get_doc("Marketplace Order", marketplace_order)
+	if order.platform != "Shopify":
+		frappe.throw(_("Marketplace order {0} is not a Shopify order.").format(order.name))
+	refund = frappe.db.get_value(
+		"Payment Entry",
+		payment_entry,
+		["docstatus", "payment_type", "paid_amount", "paid_from_account_currency", REFUND_RECORDED_MARKER],
+		as_dict=True,
+	)
+	if not refund or refund.docstatus != 1 or refund.payment_type != "Pay":
+		frappe.throw(_("Payment Entry {0} is not a submitted refund.").format(payment_entry))
+	if refund.get(REFUND_RECORDED_MARKER):
+		return {"ok": True, "already_recorded": True, "marketplace_order": order.name}
+	amount = flt(refund.paid_amount)
+	if amount <= 0:
+		frappe.throw(_("Payment Entry {0} has no amount to record.").format(payment_entry))
+
+	details = {"payment_entry": payment_entry, "amount": amount}
+	note = _("Refund of {0} {1} paid from ERPNext (Payment Entry {2}). No money moved on Shopify.").format(
+		amount, refund.paid_from_account_currency or "", payment_entry
+	)
+	try:
+		from marketplace_integrations.integrations.shopify.orders import record_refund
+
+		# Unique per store and order, not just per Payment Entry (a name could repeat on another site or store).
+		key = f"{order.external_order_id}:{payment_entry}"
+		result = record_refund(order.marketplace_account, order.external_order_id, key, note)
+	except Exception as exc:
+		_record_order_action_error(order, sales_order.name, details, exc, action=ORDER_ACTION_REFUND)
+		frappe.db.commit()
+		raise
+	frappe.db.set_value(
+		"Payment Entry", payment_entry, REFUND_RECORDED_MARKER, now_datetime(), update_modified=False
+	)
+	_log_order_action(order, sales_order.name, details, result, action=ORDER_ACTION_REFUND)
+	frappe.db.commit()
+	return {"ok": True, "already_recorded": False, "marketplace_order": order.name, **result}
+
+
+def log_returned_cancel_refused(sales_order, reason):
+	"""Write the Error row that puts a returned order Shopify would not (or could not yet) cancel in Needs Attention
+	(#572): ``reason`` is plain text. The row clears when Shopify reports the order cancelled. Does not commit."""
+	sales_order = _as_sales_order(sales_order)
+	order = frappe.get_doc("Marketplace Order", sales_order.get("custom_marketplace_order"))
+	_record_order_action_error(order, sales_order.name, {}, reason, action=ORDER_ACTION_RETURNED_CANCEL)
 
 
 def clear_outbound_cancelled_marker(marketplace_order):

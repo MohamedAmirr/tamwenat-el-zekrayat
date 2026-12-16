@@ -26,6 +26,7 @@ const MARKETPLACE_ATTENTION_PROBLEM_TYPES = [
 	"Picked Up Not Submitted",
 	"Bosta COD Differs",
 	"Order Lifecycle Mismatch",
+	"Shopify Return Update",
 	"Payment Error",
 	"Payment Excess",
 	"Payment Entry Cancelled",
@@ -66,6 +67,11 @@ if (typeof frappe !== "undefined") {
 				.on("click.attention-submit", "[data-attention-retry-submit]", function (event) {
 					event.preventDefault();
 					retry_pickup_submit($(this).attr("data-attention-retry-submit"), report);
+				})
+				.off("click.attention-refund")
+				.on("click.attention-refund", "[data-attention-retry-refund]", function (event) {
+					event.preventDefault();
+					retry_shopify_refund($(this).attr("data-attention-retry-refund"), report);
 				})
 				.off("click.attention-cod")
 				.on("click.attention-cod", "[data-attention-retry-cod]", function (event) {
@@ -130,6 +136,10 @@ function next_action_html(data) {
 		// #501: send the Delivery Note's COD to Bosta again
 		return `<a href="#" data-attention-retry-cod="${frappe.utils.escape_html(data.reference_name)}">${label}</a>`;
 	}
+	if (data.next_action === "Retry" && data.problem_type === "Shopify Return Update") {
+		// #572: record the refund of returned goods on Shopify again (next_action_reference = the Payment Entry)
+		return `<a href="#" data-attention-retry-refund="${frappe.utils.escape_html(data.next_action_reference || "")}">${label}</a>`;
+	}
 	if (data.next_action === "Retry" && data.reference_doctype === "Delivery Note") {
 		// #500: the pickup submit of a Created draft, not an order sync
 		return `<a href="#" data-attention-retry-submit="${frappe.utils.escape_html(data.reference_name)}">${label}</a>`;
@@ -166,6 +176,27 @@ function retry_pickup_submit(delivery_note, report) {
 		.then(() => {
 			frappe.show_alert({
 				message: __("The Delivery Note submit was queued. Refresh in a moment."),
+				indicator: "green",
+			});
+			report.refresh();
+		});
+}
+
+// #572: queues the idempotent record of a refund of returned goods on Shopify again. It runs in the background, so the
+// row stays until Shopify accepted it; the alert says it was queued, not done.
+function retry_shopify_refund(payment_entry, report) {
+	if (!payment_entry) return;
+	frappe
+		.call({
+			method: "marketplace_integrations.api.marketplace_outbound.retry_shopify_refund",
+			type: "POST",
+			args: { payment_entry },
+			freeze: true,
+			freeze_message: __("Queueing the refund record for Shopify..."),
+		})
+		.then(() => {
+			frappe.show_alert({
+				message: __("The refund record for Shopify was queued. Refresh in a moment."),
 				indicator: "green",
 			});
 			report.refresh();

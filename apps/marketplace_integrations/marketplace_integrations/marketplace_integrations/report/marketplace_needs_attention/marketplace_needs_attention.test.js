@@ -94,6 +94,8 @@ test("onload binds a namespaced click handler after clearing the previous one, s
 		["on", "click.attention", "[data-attention-retry]", "function"],
 		["off", "click.attention-submit"],
 		["on", "click.attention-submit", "[data-attention-retry-submit]", "function"],
+		["off", "click.attention-refund"],
+		["on", "click.attention-refund", "[data-attention-retry-refund]", "function"],
 		["off", "click.attention-cod"],
 		["on", "click.attention-cod", "[data-attention-retry-cod]", "function"],
 	];

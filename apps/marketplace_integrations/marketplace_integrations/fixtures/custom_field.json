@@ -1301,5 +1301,23 @@
   "read_only": 1,
   "search_index": 1,
   "depends_on": "eval:doc.custom_return_sales_order"
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "Payment Entry",
+  "fieldname": "custom_shopify_refund_recorded_on",
+  "fieldtype": "Datetime",
+  "label": "Refund Recorded On Shopify",
+  "description": "When this refund was recorded on the Shopify order (no money moves on Shopify). Set once.",
+  "insert_after": "custom_linked_payments",
+  "name": "Payment Entry-custom_shopify_refund_recorded_on",
+  "hidden": 0,
+  "modified": "2026-12-16 12:00:00.000000",
+  "module": null,
+  "permlevel": 0,
+  "translatable": 0,
+  "no_copy": 1,
+  "read_only": 1,
+  "depends_on": "eval:doc.custom_shopify_refund_recorded_on"
  }
 ]
