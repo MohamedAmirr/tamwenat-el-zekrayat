@@ -2164,7 +2164,7 @@ Shopify order,طلب Shopify
 The order is being cancelled on Shopify.,يجري إلغاء الطلب في Shopify.
 Sales Order {0} is cancelled but cancelling the order on Shopify failed: {1} Use Cancel on Shopify on the Sales Order to retry.,أمر البيع {0} ملغى لكن فشل إلغاء الطلب في Shopify: {1} استخدم زر الإلغاء في Shopify في أمر البيع لإعادة المحاولة.
 Auto invoice failed: {0},فشلت الفوترة التلقائية: {0}
-"Auto-invoice (Bosta delivered) failed for Delivery Note {0}. See the Error Log. Please create the invoice manually.","فشلت الفوترة التلقائية (تم التسليم عبر بوسطة) لمذكرة التسليم {0}. راجع سجل الأخطاء. يرجى إنشاء الفاتورة يدويًا."
+"Auto-invoice (Bosta delivered) failed for Delivery Note {0}. Please create the invoice by hand. Reason: {1}","فشلت الفوترة التلقائية (تم التسليم عبر بوسطة) لمذكرة التسليم {0}. يرجى إنشاء الفاتورة يدويًا. السبب: {1}"
 Not prepared yet,لم يتم التجهيز بعد
 There is no Delivery Note yet. Next step: create the Delivery Note.,لا توجد مذكرة تسليم بعد. الخطوة التالية: أنشئ مذكرة التسليم.
 "Ready, waiting for pickup","جاهز، في انتظار الاستلام"

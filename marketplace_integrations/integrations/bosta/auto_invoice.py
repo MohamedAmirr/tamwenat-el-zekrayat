@@ -8,7 +8,8 @@ Port of the prod Server Script "Auto Invoice - Bosta On Delivered". A scheduler 
 Delivery Notes whose ``custom_shipping_status`` is "Delivered" and that are not fully billed, builds
 a Sales Invoice from each with ERPNext's ``make_sales_invoice``, and SUBMITS it (the prod behaviour,
 kept on purpose). The invoice is dated by the Bosta delivery time, clamped between the note's posting
-date and today. A failed note is rolled back, logged once and handed to a person as a ToDo.
+date and today. A failed note is rolled back, logged, and handed once to the Accounts
+Managers (Comment + ToDo with the reason); it stays a candidate and is retried every run.
 
 No Bosta call is made: the job only reads what the webhook and the reconcile already stored.
 """
@@ -26,12 +27,10 @@ from marketplace_integrations.integrations.bosta.delivery_note_shipment import b
 # Only notes of the last 60 days are looked at, and at most 50 per run (the job runs every 10 minutes).
 LOOKBACK_DAYS = 60
 BATCH_LIMIT = 50
-# The prod Server Script assigned the failure ToDo to this user. The repo has no setting or convention
-# for it, so it stays a constant until the owner decides (see the PR notes).
-FAILURE_TODO_ASSIGNEE = "m7med1994@gmail.com"
-# Stable, untranslated marker at the start of the ToDo description: the "one open ToDo per note" check
+# Stable, untranslated marker at the start of the failure Comment and ToDo description: the "tell once" check
 # matches on it, so it must not depend on the language of the job's user.
 FAILURE_MARKER = "[auto-invoice]"
+REASON_LENGTH = 400
 JOB_ID = "bosta-auto-invoice-delivered"
 
 
@@ -167,40 +166,52 @@ def _invoice_date(note, today):
 
 
 def _report_failure(delivery_note, error):
-	"""Log the failure and open one High-priority ToDo per note, until a person closes it. Never raises."""
+	"""Tell people once, with the reason: a Comment on the note and a High-priority ToDo for each enabled
+	Accounts Manager, plus the Error Log. Nothing more is done while the last failure comment on the note carries
+	the same reason (the note stays a candidate and is retried every run); a new reason comments again. Never raises."""
 	try:
-		if frappe.get_all(
-			"ToDo",
+		reason = strip_html(str(error)).strip()[:REASON_LENGTH]
+		comment = f"{FAILURE_MARKER} " + _(
+			"Auto-invoice (Bosta delivered) failed for Delivery Note {0}. Please create the invoice by hand. Reason: {1}"
+		).format(delivery_note, reason)
+		last = frappe.get_all(
+			"Comment",
 			filters={
-				"reference_type": "Delivery Note",
+				"comment_type": "Comment",
+				"reference_doctype": "Delivery Note",
 				"reference_name": delivery_note,
-				"status": "Open",
-				"description": ["like", f"{FAILURE_MARKER}%"],
+				"content": ["like", f"{FAILURE_MARKER}%"],
 			},
+			order_by="creation desc, name desc",
 			limit=1,
-			pluck="name",
-		):
+			pluck="content",
+		)
+		if last and last[0] == comment:
 			return
-		# The full text (HTML stripped, it can come from a platform) goes to the Error Log only.
+		# The full text (HTML stripped, it can come from a platform) goes to the Error Log and the Comment.
 		frappe.log_error(
 			title=_("Auto invoice failed: {0}").format(delivery_note),
 			message=f"Delivery Note {delivery_note}: {strip_html(str(error))}",
 		)
-		if frappe.db.exists("User", FAILURE_TODO_ASSIGNEE):
-			frappe.get_doc(
+		from frappe.desk.form import assign_to
+
+		from marketplace_integrations.services.order_refund import accounts_users
+
+		users = accounts_users()
+		if users:
+			# Native assignment: a user who already has an open ToDo for the note is skipped.
+			assign_to._add(
 				{
-					"doctype": "ToDo",
-					"allocated_to": FAILURE_TODO_ASSIGNEE,
-					"reference_type": "Delivery Note",
-					"reference_name": delivery_note,
+					"assign_to": users,
+					"doctype": "Delivery Note",
+					"name": delivery_note,
 					"priority": "High",
-					"description": f"{FAILURE_MARKER} "
-					+ _(
-						"Auto-invoice (Bosta delivered) failed for Delivery Note {0}. "
-						"See the Error Log. Please create the invoice manually."
-					).format(delivery_note),
-				}
-			).insert(ignore_permissions=True)
+					"description": comment,
+				},
+				ignore_permissions=True,
+			)
+			frappe.clear_messages()
+		frappe.get_doc("Delivery Note", delivery_note).add_comment("Comment", comment)
 		frappe.db.commit()
 	except BaseTimeoutException:
 		raise
