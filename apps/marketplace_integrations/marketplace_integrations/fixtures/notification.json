@@ -3,7 +3,7 @@
   "attach_files": "",
   "attach_print": 0,
   "channel": "System Notification",
-  "condition": "doc.refunds",
+  "condition": "doc.refunds and doc.has_new_foreign_refund",
   "condition_type": "Python",
   "date_changed": null,
   "datetime_changed": null,

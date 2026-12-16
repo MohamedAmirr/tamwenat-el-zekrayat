@@ -3,6 +3,7 @@
 
 """Canonical Shopify order retrieval and persistence (#109)."""
 
+import json
 import re
 import time
 from datetime import UTC
@@ -184,6 +185,15 @@ mutation ShopifyOrderCancel($orderId: ID!, $reason: OrderCancelReason!, $restock
 }
 """
 
+_REFUND_CREATE_MUTATION = """
+mutation ShopifyRefundCreate($input: RefundInput!) {
+  refundCreate(input: $input) @idempotent(key: __KEY__) {
+    refund { id }
+    userErrors { field message }
+  }
+}
+"""
+
 _ORDER_CANCEL_JOB_QUERY = """
 query ShopifyOrderCancelJob($id: ID!) {
   node(id: $id) {
@@ -345,6 +355,49 @@ def cancel_order(account, order_gid, reason):
 	if not isinstance(job_result, dict) or not cstr(job_result.get("id")).strip():
 		frappe.throw(_("Shopify accepted no cancellation job."))
 	return {"job_id": cstr(job_result.get("id")).strip()}
+
+
+def record_refund(account, order_gid, idempotency_key, note):
+	"""Record a refund on a Shopify order WITHOUT moving money (#572, #573).
+
+	``refundCreate`` with ``transactions: []`` and no line items returns no money (ERPNext holds the real payout);
+	``note`` names the ERPNext Payment Entry and amount, and the customer is not notified. Shopify requires an
+	``@idempotent(key: ...)`` directive on the mutation (API 2026-04 onwards): the key is a string literal in the
+	query (the owner approved only that form), so the same key sent again never records a second refund. Returns
+	``{"refund_id": ...}``; raises when Shopify returns ``userErrors`` or no refund.
+	"""
+	if isinstance(account, str):
+		account = frappe.get_doc("Marketplace Account", account)
+	if account.platform != "Shopify" or account.connection_doctype != "Shopify Connection":
+		frappe.throw(_("Marketplace Account {0} is not a Shopify account.").format(account.name))
+	order_gid = cstr(order_gid).strip()
+	idempotency_key = cstr(idempotency_key).strip()
+	if not order_gid:
+		frappe.throw(_("Shopify order GID is required."))
+	if not idempotency_key:
+		frappe.throw(_("An idempotency key is required."))
+
+	# json.dumps writes a valid GraphQL string literal (double quotes, escaped)
+	query = _REFUND_CREATE_MUTATION.replace("__KEY__", json.dumps(idempotency_key))
+	data = ShopifyClient(account.connection).execute(
+		query,
+		{"input": {"orderId": order_gid, "note": cstr(note), "notify": False, "transactions": []}},
+	)
+	result = (data or {}).get("refundCreate")
+	if not isinstance(result, dict):
+		frappe.throw(_("Shopify did not return a refund result."))
+	user_errors = result.get("userErrors") or []
+	if user_errors:
+		messages = [cstr(error.get("message")).strip() for error in user_errors if isinstance(error, dict)]
+		# Desk renders a thrown message as HTML and the text is Shopify's, so escape it.
+		frappe.throw(
+			escape_html(" ".join(message for message in messages if message))
+			or _("Shopify rejected the refund.")
+		)
+	refund = result.get("refund")
+	if not isinstance(refund, dict) or not cstr(refund.get("id")).strip():
+		frappe.throw(_("Shopify returned no refund."))
+	return {"refund_id": cstr(refund.get("id")).strip()}
 
 
 def poll_order_cancel_job(account, job_id):
