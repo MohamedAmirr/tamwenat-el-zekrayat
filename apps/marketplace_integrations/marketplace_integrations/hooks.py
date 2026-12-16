@@ -542,6 +542,12 @@ fixtures = [
 				[
 					"Sales Order Item-rate-precision",
 					"Sales Order Item-price_list_rate-precision",
+					# #582: the same precision on the rows a Sales Order is delivered and billed through, or the
+					# mapper rounds 18.376667 to 18.38 and the note/invoice amount drifts a cent from the order.
+					"Delivery Note Item-rate-precision",
+					"Delivery Note Item-price_list_rate-precision",
+					"Sales Invoice Item-rate-precision",
+					"Sales Invoice Item-price_list_rate-precision",
 					"Sales Order-contact_mobile-read_only",
 					"Sales Order-contact_mobile-allow_on_submit",
 					# AWB / Carrier on the Delivery Note: relabelled native lr_no / transporter, and
