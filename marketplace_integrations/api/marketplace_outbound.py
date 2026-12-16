@@ -17,6 +17,7 @@ from marketplace_integrations.services import (
 	order_cancel_cascade,
 	order_edit,
 	order_refund,
+	order_return_refund,
 )
 
 
@@ -146,6 +147,24 @@ def cancel_order(
 	return order_cancel.cancel_order(
 		sales_order_doc.name, cancellation_reason, refund_mode_of_payment, return_fee
 	)
+
+
+@frappe.whitelist(methods=["POST"])
+def retry_shopify_refund(payment_entry: str):
+	"""Needs Attention "Retry" of a refund of returned goods that Shopify was not told about (#572, #573): queue the
+	idempotent Shopify record again. Needs read permission on the Payment Entry and write permission on the Marketplace
+	Order it belongs to (the call logs on it). Nothing is sent here: the job runs in the background."""
+	frappe.get_doc("Payment Entry", payment_entry).check_permission("read")
+	refund = frappe.db.get_value("Payment Entry", payment_entry, [order_return_refund.MARKER], as_dict=True)
+	sales_order = refund and order_return_refund.order_of_refund(refund)
+	marketplace_order = sales_order and frappe.db.get_value(
+		"Sales Order", sales_order, "custom_marketplace_order"
+	)
+	if not marketplace_order:
+		frappe.throw(_("Payment Entry {0} does not belong to a Shopify order.").format(payment_entry))
+	frappe.get_doc("Marketplace Order", marketplace_order).check_permission("write")
+	order_return_refund.queue_refund_retry(payment_entry)
+	return {"ok": True, "queued": True}
 
 
 @frappe.whitelist(methods=["POST"])

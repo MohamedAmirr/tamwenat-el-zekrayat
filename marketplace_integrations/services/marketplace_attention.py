@@ -62,6 +62,8 @@ Problem sources (``problem_type``):
 - Payment Error: Shopify Payment Sync Log Error/Invalid rows keyed by order and
   transaction, hidden by a later Success for the same pair; a duplicate-guard row is also
   hidden once no manual Payment Entry covers the required amount any more (#425).
+- Shopify Return Update (#572, #573): Order Action Error rows of the refund of returned goods that Shopify was not
+  told about, or of the Shopify cancel of a fully returned order that Shopify refused or has not confirmed.
 - Payment Excess: submitted mirrored Payment Entries with a positive
   unallocated amount.
 - Payment Entry Cancelled: cancelled mirrored Payment Entries without a
@@ -122,6 +124,9 @@ PICKED_UP_NOT_SUBMITTED = "Picked Up Not Submitted"
 BOSTA_COD_DIFFERS = "Bosta COD Differs"
 #: #501: a mismatch the nightly lifecycle reconciliation found (``services/order_lifecycle_reconciliation.py``).
 ORDER_LIFECYCLE_MISMATCH = "Order Lifecycle Mismatch"
+#: #572, #573: Shopify was not told about the refund of returned goods, or did not cancel a fully returned order
+#: (Order Action Error rows written by ``marketplace_outbound``).
+SHOPIFY_RETURN_UPDATE = "Shopify Return Update"
 #: The role that checks the goods of a draft return a returned shipment created (informational: the
 #: list itself is scoped by Delivery Note read permission).
 CARRIER_RETURN_REVIEW_ROLE = "Stock User"
@@ -158,6 +163,7 @@ PROBLEM_TYPES = [
 	PICKED_UP_NOT_SUBMITTED,
 	BOSTA_COD_DIFFERS,
 	ORDER_LIFECYCLE_MISMATCH,
+	SHOPIFY_RETURN_UPDATE,
 	PAYMENT_ERROR,
 	PAYMENT_EXCESS,
 	PAYMENT_ENTRY_CANCELLED,
@@ -227,6 +233,7 @@ def get_attention_items(filters=None):
 		({NOON_FULFILLMENT}, _collect_noon_rollups),
 		({NOON_RETURN_UNLINKED}, _collect_unlinked_noon_returns),
 		({ORDER_LIFECYCLE_MISMATCH}, _collect_lifecycle_mismatches),
+		({SHOPIFY_RETURN_UPDATE}, _collect_shopify_return_updates),
 	]
 	for types, collector in collectors:
 		if not accounts or (filters.problem_type and filters.problem_type not in types):
@@ -927,6 +934,147 @@ def _collect_lifecycle_mismatches(accounts):
 				reconciliation.describe(kind, data.get("args")),
 				log.attempted_at or log.creation,
 				NEXT_OPEN_ORDER,
+			)
+		)
+	return items
+
+
+def _collect_shopify_return_updates(accounts):
+	"""One row per Shopify update of a returned order that failed (#572, #573): the refund of returned goods that
+	Shopify was not told about (Order Action Error, action ``shopify_refund_record``, one per Payment Entry), or the
+	Shopify cancel of a fully returned order that Shopify refused or did not confirm (action
+	``shopify_returned_cancel``). The reference is the Marketplace Order. A refund row clears on a later Success row for
+	the same Payment Entry and has a Retry; a cancel row clears on a later successful platform cancel or when the order
+	is cancelled on Shopify (``cancelled_at``). An order that is fulfilled or billed is not asked to cancel at all and
+	has no row (only a Comment)."""
+	from marketplace_integrations.services import marketplace_outbound as outbound
+
+	shopify = {name: account for name, account in accounts.items() if account.platform == "Shopify"}
+	if not shopify:
+		return []
+	refund_action, cancel_action = outbound.ORDER_ACTION_REFUND, outbound.ORDER_ACTION_RETURNED_CANCEL
+	filters = {"sync_type": "Order Action", "marketplace_account": ["in", list(shopify)]}
+	fields = [
+		"name",
+		"marketplace_account",
+		"marketplace_order",
+		"request_data",
+		"traceback",
+		"attempted_at",
+		"creation",
+	]
+
+	def data_of(log):
+		return _parse_request_data(log.request_data)
+
+	def stamp_of(log):
+		return get_datetime(log.attempted_at or log.creation)
+
+	def has_action(*actions):
+		# Narrow in the database first: Order Action rows of every other action (cancel, edit) are never read here.
+		return [["request_data", "like", f"%{action}%"] for action in actions]
+
+	errors = [
+		log
+		for log in frappe.get_list(
+			"Marketplace Sync Log",
+			filters={**filters, "status": "Error"},
+			or_filters=has_action(refund_action, cancel_action),
+			fields=fields,
+			order_by="attempted_at desc, creation desc",
+			limit_page_length=0,
+		)
+		if log.marketplace_order and data_of(log).get("action") in (refund_action, cancel_action)
+	]
+	if not errors:
+		return []
+	order_names = {log.marketplace_order for log in errors}
+	# Latest resolving stamp per (order, action, payment entry); a platform cancel resolves the cancel row too.
+	resolved = {}
+	for chunk in _chunks(order_names):
+		for log in frappe.get_list(
+			"Marketplace Sync Log",
+			filters={**filters, "status": "Success", "marketplace_order": ["in", chunk]},
+			or_filters=has_action(refund_action, cancel_action, "platform_cancel"),
+			fields=fields,
+			limit_page_length=0,
+		):
+			data = data_of(log)
+			action = data.get("action")
+			if action == "platform_cancel":
+				action = cancel_action
+			if action not in (refund_action, cancel_action):
+				continue
+			key = (log.marketplace_order, action, data.get("payment_entry"))
+			if key not in resolved or stamp_of(log) > resolved[key]:
+				resolved[key] = stamp_of(log)
+
+	orders = {}
+	for chunk in _chunks(order_names):
+		for order in frappe.get_list(
+			"Marketplace Order",
+			filters={"name": ["in", chunk]},
+			fields=["name", "platform_order_reference", "cancelled_at"],
+			limit_page_length=0,
+		):
+			orders[order.name] = order
+
+	# A refund row is moot once its Payment Entry is marked recorded (the Success row can be missing or older) or was
+	# cancelled (nothing to tell Shopify any more). One query per chunk of entries.
+	moot = set()
+	entries = {data_of(log).get("payment_entry") for log in errors if data_of(log).get("action") == refund_action}
+	entries.discard(None)
+	for chunk in _chunks(entries):
+		for entry in frappe.get_all(
+			"Payment Entry",
+			filters={"name": ["in", chunk]},
+			fields=["name", "docstatus", outbound.REFUND_RECORDED_MARKER],
+			limit_page_length=0,
+		):
+			if entry.docstatus == 2 or entry.get(outbound.REFUND_RECORDED_MARKER):
+				moot.add(entry.name)
+
+	items = []
+	seen = set()
+	for log in errors:
+		data = data_of(log)
+		action = data.get("action")
+		key = (log.marketplace_order, action, data.get("payment_entry"))
+		if key in seen:
+			continue
+		seen.add(key)
+		if action == refund_action and data.get("payment_entry") in moot:
+			continue
+		order = orders.get(log.marketplace_order)
+		if not order:
+			continue
+		later = resolved.get(key)
+		if later and later > stamp_of(log):
+			continue
+		if action == cancel_action and order.cancelled_at:
+			continue
+		reference = order.platform_order_reference or log.marketplace_order
+		reason = cstr(log.traceback).strip()
+		extra = {}
+		if action == refund_action:
+			explanation = _("Shopify was not told about refund {0} of order {1}: {2}").format(
+				data.get("payment_entry") or "", reference, reason
+			)
+			# Retry queues the idempotent record again (``api.marketplace_outbound.retry_shopify_refund``)
+			next_action, extra = NEXT_RETRY, {"next_action_reference": data.get("payment_entry")}
+		else:
+			explanation = _("Shopify did not cancel the returned order {0}: {1}").format(reference, reason)
+			next_action = NEXT_OPEN_ORDER
+		items.append(
+			_item(
+				SHOPIFY_RETURN_UPDATE,
+				shopify[log.marketplace_account],
+				"Marketplace Order",
+				log.marketplace_order,
+				explanation,
+				log.attempted_at or log.creation,
+				next_action,
+				**extra,
 			)
 		)
 	return items

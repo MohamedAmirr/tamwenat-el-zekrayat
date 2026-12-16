@@ -412,13 +412,16 @@ def _cancel_sales_order(sales_order):
 		frappe.flags[SKIP_PUSH_FLAG] = False
 
 
-def _cancel_on_platform(sales_order, cancellation_reason, require_confirmed=False):
+def _cancel_on_platform(sales_order, cancellation_reason, require_confirmed=False, pending_message=None):
 	"""Last step of the ordinary chain, second of a returned order's. ``request_platform_cancel`` commits (it must
 	never run inside the Sales Order cancel transaction, which the earlier steps have committed). With
 	``require_confirmed`` (the returned chain, whose next step closes the order for good) the step stops while Shopify
 	has not confirmed the cancellation (``job_pending``, or a request already sent but not echoed back): the next press
-	re-checks, and the order is closed only after Shopify confirms."""
-	pending = _("Shopify has not confirmed the cancellation yet. Press Cancel Order again to check.")
+	re-checks, and the order is closed only after Shopify confirms. ``pending_message`` replaces that stop text for a
+	caller that has no Cancel Order button to press again (the automatic close of a returned order, #572)."""
+	pending = pending_message or _(
+		"Shopify has not confirmed the cancellation yet. Press Cancel Order again to check."
+	)
 	option = outbound.get_platform_cancel_option(sales_order)
 	if option["platform_cancelled"]:
 		return
