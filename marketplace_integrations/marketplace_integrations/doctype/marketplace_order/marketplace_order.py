@@ -46,6 +46,23 @@ class MarketplaceOrder(Document):
 				)
 			)
 
+	@property
+	def has_new_foreign_refund(self):
+		"""False only when the refunds changed because of refund ids this app recorded itself (#572, #573). The
+		"Refund Detected on Marketplace Order" Notification condition reads it, so the refund we record on Shopify for
+		returned goods (no money, no lines) raises no alert. Any other change of the refunds is still announced.
+		A property, not a method: Notification conditions run in safe_eval, which refuses to call methods of a
+		document."""
+		from marketplace_integrations.integrations.shopify.order_reconciliation import (
+			own_refund_ids,
+			refund_ids,
+		)
+
+		before = self.get_doc_before_save()
+		known = set(refund_ids(before)) if before else set()
+		new = {rid for rid in refund_ids(self) if rid not in known}
+		return not new or bool(new - own_refund_ids(self))
+
 	def before_save(self):
 		self.external_order_id = cstr(self.external_order_id).strip()
 		# #324: Links and the list show platform_order_reference (title_field); Frappe's

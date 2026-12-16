@@ -31,8 +31,12 @@ ends with ``settle_returned_order``:
   payments the order still holds as an advance (all goods damaged, or the draft was deleted), book the amount of the
   payment that was not refunded per the Marketplace Account setting, then close the Sales Order. Idempotent.
 
-The Shopify side of #572 (point h2: the refund call and the Shopify cancel of a fully returned order) is NOT built: it
-waits for the owner's approval of the Shopify mechanism. ``h2_shopify_seam`` is the one place where it will be called.
+Telling Shopify (#572 point h2, #573 point f; decided 2026-12-16, "record only") goes through ``h2_shopify_seam``, the
+one place that calls it: after a refund Payment Entry with the marker is submitted, ``marketplace_outbound.
+record_shopify_refund`` records the refund on the Shopify order (``refundCreate`` with no transactions: no money moves
+on Shopify), once per Payment Entry; and just before ``settle_returned_order`` closes a fully returned order, the Shopify
+cancel step of Cancel Order (``order_cancel._cancel_on_platform``) runs. Neither failure stops settle or the close: each
+adds a Comment on the Sales Order and an Error ``Order Action`` row that Needs Attention lists. Only Shopify orders.
 
 Permissions and ``ignore_permissions``: the draft insert (``order_refund.insert_refund_draft``) and the ToDo are as in
 Cancel Order (see ``order_refund``); the job acts on documents the keeper's own right to submit the return note (or
@@ -46,14 +50,23 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, getdate
+from frappe.utils import cint, escape_html, flt, getdate
 
 from marketplace_integrations.marketplace_integrations.doctype.marketplace_account.marketplace_account import (
 	LEAVE_AS_CREDIT,
 	unrefunded_account_problem,
 )
-from marketplace_integrations.services import order_refund, order_return_inspection, order_returned
+from marketplace_integrations.services import marketplace_outbound as outbound
+from marketplace_integrations.services import (
+	order_cancel,
+	order_edit,
+	order_refund,
+	order_return_inspection,
+	order_returned,
+)
 
+# Shopify's OrderCancelReason for the cancel of a fully returned order (the owner has not chosen another).
+SHOPIFY_RETURN_CANCEL_REASON = "OTHER"
 MARKER = "custom_return_delivery_note"
 LINKED = "custom_linked_payments"
 DECLINED = "custom_refund_declined"
@@ -465,15 +478,142 @@ def refund_invoiced_return(note, requested_by):
 
 
 def h2_shopify_seam(sales_order, payment_entry=None, closing=False):
-	"""PENDING (#572 point h2, the owner has not approved the Shopify mechanism yet). The one place where "tell Shopify"
-	will be called: with ``payment_entry`` after a refund of returned goods was submitted (a refund of that amount to
-	Shopify, once per Payment Entry), and with ``closing`` just before ``settle_returned_order`` closes a fully returned
-	order (the Shopify cancel through ``order_cancel``, which must be confirmed before the ERPNext close). It does
-	nothing yet and does not call Shopify."""
+	"""The one place where "tell Shopify" is called (#572 h2, #573 f). Does nothing for an order that is not a Shopify
+	order (other platforms, no Marketplace Order). Never raises: a Shopify failure must not stop settle or the close.
+
+	* ``payment_entry``: a refund of returned goods was submitted; record it on Shopify (once per Payment Entry, see
+	  ``marketplace_outbound.record_shopify_refund``). COMMITS, and makes an HTTP call: run it with no row lock held.
+	* ``closing``: ``settle_returned_order`` is about to close a fully returned order; run the Shopify cancel step of
+	  Cancel Order (``order_cancel._cancel_on_platform``), which must be confirmed before the close, but only for an
+	  order that is neither fulfilled on Shopify nor billed (otherwise a Comment explains and nothing is asked). When
+	  Shopify refuses or has not confirmed it, the order is closed anyway (the ERPNext side is done), a Comment says why
+	  and the order shows in Needs Attention until Shopify reports it cancelled. The cancel COMMITS
+	  (``request_platform_cancel``).
+
+	Returns True when it made a Shopify call or decided about one (so the caller must re-lock and re-check), False when it
+	did nothing.
+	"""
+	if not order_edit.is_shopify_order(
+		frappe.db.get_value("Sales Order", sales_order, "custom_marketplace_order")
+	):
+		return False
+	if payment_entry:
+		_record_refund_on_shopify(sales_order, payment_entry)
+	if closing:
+		_cancel_returned_order_on_shopify(sales_order)
+	return True
+
+
+def _record_refund_on_shopify(sales_order, payment_entry):
+	try:
+		outbound.record_shopify_refund(sales_order, payment_entry)
+	except Exception as exc:
+		# ``record_shopify_refund`` committed before the call and committed its own Error row, so the rollback only
+		# discards what it left uncommitted after that. The seam runs with nothing else pending (the caller committed).
+		frappe.db.rollback()
+		frappe.log_error(
+			title="Recording a refund of returned goods on Shopify failed",
+			message=f"{sales_order} {payment_entry}\n{frappe.get_traceback()}",
+		)
+		reason = order_cancel._plain(exc)
+		frappe.clear_messages()
+		_comment_once(
+			sales_order,
+			_("Shopify was not told about refund {0}: {1}").format(payment_entry, escape_html(reason)),
+		)
+
+
+def shopify_cancel_skip_reason(sales_order):
+	"""Plain translated reason why Shopify is not asked to cancel the returned order, else ``None`` (worth trying): the
+	order is fulfilled on Shopify (any line with fulfilled units), or it is billed (a Sales Invoice, or ``per_billed``)."""
+	from marketplace_integrations.integrations.shopify.order_reconciliation import fulfillment_started
+
+	order = frappe.get_doc(
+		"Marketplace Order", frappe.db.get_value("Sales Order", sales_order, "custom_marketplace_order")
+	)
+	if any(fulfillment_started(item) is True for item in order.items or []):
+		return _("it is fulfilled on Shopify")
+	if _has_submitted_invoice(sales_order) or flt(frappe.db.get_value("Sales Order", sales_order, "per_billed")) > 0:
+		return _("it is already billed")
+	return None
+
+
+def _cancel_returned_order_on_shopify(sales_order):
+	skip = shopify_cancel_skip_reason(sales_order)
+	if skip:
+		# Not a problem to chase: the merchant decides on Shopify. No Needs Attention row.
+		_comment_once(
+			sales_order,
+			_(
+				"This order was closed in ERPNext, but Shopify was not asked to cancel it because {0}. "
+				"Cancel it on Shopify yourself or leave it as it is."
+			).format(skip),
+		)
+		return
+	try:
+		order_cancel._cancel_on_platform(
+			sales_order,
+			SHOPIFY_RETURN_CANCEL_REASON,
+			require_confirmed=True,
+			pending_message=_(
+				"Shopify has not confirmed the cancellation yet. It is listed in Needs Attention until Shopify "
+				"reports the order cancelled."
+			),
+		)
+	except Exception as exc:
+		# The cancel commits what it did (request_platform_cancel), so this only discards what was left uncommitted
+		# after that; the caller committed its bookings before the call. The Comment and Error row below come after.
+		frappe.db.rollback()
+		if not isinstance(exc, (order_cancel.Stopped, frappe.ValidationError, frappe.PermissionError)):
+			frappe.log_error(
+				title="Cancelling a returned order on Shopify failed",
+				message=f"{sales_order}\n{frappe.get_traceback()}",
+			)
+		reason = order_cancel._plain(exc)
+		frappe.clear_messages()
+		_comment_once(
+			sales_order,
+			_(
+				"Shopify did not cancel this returned order, so it still needs handling on Shopify: {0}"
+			).format(escape_html(reason)),
+		)
+		outbound.log_returned_cancel_refused(sales_order, reason)
+
+
+def queue_refund_retry(payment_entry):
+	"""Queue the Shopify record of a submitted refund of returned goods again (the Needs Attention Retry). Safe to
+	repeat: the call is idempotent and once-only. Returns the Sales Order. Raises when the Payment Entry is not such a
+	refund, or was recorded already. The job runs as Administrator (``run_refund_submitted_job``)."""
+	refund = frappe.db.get_value(
+		"Payment Entry",
+		payment_entry,
+		["docstatus", "payment_type", MARKER, outbound.REFUND_RECORDED_MARKER],
+		as_dict=True,
+	)
+	if not refund or refund.docstatus != 1 or refund.payment_type != "Pay" or not refund.get(MARKER):
+		frappe.throw(_("Payment Entry {0} is not a submitted refund of returned goods.").format(payment_entry))
+	if refund.get(outbound.REFUND_RECORDED_MARKER):
+		frappe.throw(_("Refund {0} is already recorded on Shopify.").format(payment_entry))
+	sales_order = order_of_refund(refund)
+	if not sales_order or not order_edit.is_shopify_order(
+		frappe.db.get_value("Sales Order", sales_order, "custom_marketplace_order")
+	):
+		frappe.throw(_("Payment Entry {0} does not belong to a Shopify order.").format(payment_entry))
+	frappe.enqueue(
+		"marketplace_integrations.services.order_return_refund.run_refund_submitted_job",
+		queue="short",
+		timeout=300,
+		job_id=_SETTLE_JOB.format(payment_entry),
+		deduplicate=True,
+		enqueue_after_commit=True,
+		payment_entry=payment_entry,
+		sales_order=sales_order,
+	)
+	return sales_order
 
 
 def on_refund_submit(doc, method=None):
-	"""Payment Entry ``on_submit``: after the commit, tell Shopify (pending) and settle the order of a refund of returned
+	"""Payment Entry ``on_submit``: after the commit, tell Shopify and settle the order of a refund of returned
 	goods. Never raises."""
 	if not doc.get(MARKER) or doc.payment_type != "Pay":
 		return
@@ -534,7 +674,7 @@ def queue_settle(sales_order):
 
 
 def run_refund_submitted_job(payment_entry, sales_order):
-	"""The queued step after a refund of returned goods was submitted: the Shopify refund (pending, h2), then settle."""
+	"""The queued step after a refund of returned goods was submitted: the Shopify refund (h2), then settle."""
 	frappe.set_user("Administrator")
 	_settle_in_job(sales_order, payment_entry)
 
@@ -547,9 +687,11 @@ def run_settle_job(sales_order):
 def _settle_in_job(sales_order, payment_entry=None):
 	try:
 		frappe.db.commit()
-		frappe.db.get_value("Sales Order", sales_order, "name", for_update=True)
 		if payment_entry:
+			# Before the row lock: it makes an HTTP call and never raises.
 			h2_shopify_seam(sales_order, payment_entry=payment_entry)
+			frappe.db.commit()
+		frappe.db.get_value("Sales Order", sales_order, "name", for_update=True)
 		settle_returned_order(sales_order)
 		frappe.db.commit()
 	except Exception:
@@ -574,36 +716,71 @@ def linked_payments(sales_order):
 
 def settle_returned_order(sales_order):
 	"""Book the part of the payment that was not refunded, then close the Sales Order. Does nothing unless the order is
-	submitted, not Closed, fully returned (the Returned flag) and without a waiting refund draft. When the order still
-	holds a payment as an advance (nothing refunded, or a deleted draft) the payments are freed first
-	(``free_remaining_advance``) and read as the amount not refunded. Returns True when it closed the order. Takes the row lock first; does not commit."""
+	submitted, not Closed, fully returned (the Returned flag) and without a waiting refund draft
+	(``_blocked_from_closing``). When the order still holds a payment as an advance (nothing refunded, or a deleted
+	draft) the payments are freed first (``free_remaining_advance``) and read as the amount not refunded. Returns True
+	when it closed the order. Takes the row lock first.
+
+	Order of work for a Shopify order: bookings, commit, Shopify cancel (``h2_shopify_seam(closing=True)``, which COMMITS
+	and makes an HTTP call), lock again, every guard re-checked, close. The bookings come first and are committed, so a
+	failed booking never leaves the order cancelled on Shopify, and an order that Shopify cancelled but that is not closed
+	here (a guard no longer holds) already has its bookings; the inbound sync cannot close it without them
+	(``hold_close_for_returned_settle``). Both bookings are idempotent, so a later settle repeats them harmlessly. Another
+	platform's order has no commit in the middle: bookings and close are one transaction. False when a guard does not
+	hold (before or after the cancel), or the cancel's refresh already closed the order."""
 	frappe.db.get_value("Sales Order", sales_order, "name", for_update=True)
+	if _blocked_from_closing(sales_order):
+		return False
+	if not _has_submitted_invoice(sales_order):
+		advance = frappe.db.get_value("Sales Order", sales_order, "advance_paid")
+		freed = free_remaining_advance(sales_order) if abs(flt(advance)) > _TOLERANCE else []
+		book_unrefunded(sales_order, freed)
+	if order_edit.is_shopify_order(frappe.db.get_value("Sales Order", sales_order, "custom_marketplace_order")):
+		frappe.db.commit()  # the bookings stand whatever the cancel does
+		h2_shopify_seam(sales_order, closing=True)
+		frappe.db.commit()
+		frappe.db.get_value("Sales Order", sales_order, "name", for_update=True)
+		if _blocked_from_closing(sales_order):
+			return False
+	frappe.get_doc("Sales Order", sales_order).update_status("Closed")
+	return True
+
+
+def close_held_by_settle(sales_order):
+	"""True when the inbound sync must not close this returned order itself: it is submitted, not Closed, flagged
+	Returned, and ``settle_returned_order`` is not allowed to close it yet (a refund draft waits, a refund is owed by hand
+	or unlinked, a Credit Note is missing). Settle closes it once that is resolved; closing it earlier would skip the
+	bookings."""
 	row = frappe.db.get_value(
-		"Sales Order", sales_order, ["docstatus", "status", "advance_paid"], as_dict=True
+		"Sales Order", sales_order, ["docstatus", "status", "custom_returned"], as_dict=True
 	)
+	if not row or row.docstatus != 1 or row.status == "Closed" or not cint(row.custom_returned):
+		return False
+	return _blocked_from_closing(sales_order)
+
+
+def _blocked_from_closing(sales_order):
+	"""True when ``settle_returned_order`` must not book or close the order now: it is not submitted, already Closed, not
+	fully returned (the Returned flag), a refund draft waits, or (case B) a submitted return note has no Credit Note, or
+	(case A) a return note is owed a refund by hand or a submitted refund was not linked to the payments yet."""
+	row = frappe.db.get_value("Sales Order", sales_order, ["docstatus", "status"], as_dict=True)
 	if not row or row.docstatus != 1 or row.status == "Closed":
-		return False
+		return True
 	if order_returned.recompute(sales_order) != 1:
-		return False
+		return True
 	if any(refund.docstatus == 0 for refund in marker_refunds(sales_order)):
-		return False
+		return True
 	# An invoiced order (case B) has no amount-not-refunded rule: the invoice already holds the revenue.
 	if _has_submitted_invoice(sales_order):
 		# A submitted return note without a Credit Note leaves the order open (the Comment on the order says why).
-		for note in order_return_inspection.counted_return_notes(sales_order):
-			if frappe.db.get_value("Delivery Note", note, "docstatus") == 1 and not credit_note_of(note):
-				return False
-	else:
-		# The money owed for a note that Accounts must still refund by hand (a second return note, "Refund return {0} by
-		# hand") is not "not refunded": nothing is booked and the order is not closed until that note has a refund or
-		# was declined. A submitted refund that was not linked to the payments yet is not booked against either.
-		if _owed_by_hand(sales_order) or _unlinked_submitted_refund(sales_order):
-			return False
-		freed = free_remaining_advance(sales_order) if abs(flt(row.advance_paid)) > _TOLERANCE else []
-		book_unrefunded(sales_order, freed)
-	h2_shopify_seam(sales_order, closing=True)
-	frappe.get_doc("Sales Order", sales_order).update_status("Closed")
-	return True
+		return any(
+			frappe.db.get_value("Delivery Note", note, "docstatus") == 1 and not credit_note_of(note)
+			for note in order_return_inspection.counted_return_notes(sales_order)
+		)
+	# The money owed for a note that Accounts must still refund by hand (a second return note, "Refund return {0} by
+	# hand") is not "not refunded": nothing is booked and the order is not closed until that note has a refund or was
+	# declined. A submitted refund that was not linked to the payments yet is not booked against either.
+	return _owed_by_hand(sales_order) or _unlinked_submitted_refund(sales_order)
 
 
 def _owed_by_hand(sales_order):

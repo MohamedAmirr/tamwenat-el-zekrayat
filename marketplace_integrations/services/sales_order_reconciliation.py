@@ -130,7 +130,24 @@ def hold_cancel_for_draft_documents(reconciliation_plan, sales_order_name):
 	Invoice only with a generic error.  A ``CANCEL_ORDER`` plan is therefore held, with the
 	drafts named, until the merchant submits, cancels or deletes them.  Queries run only
 	for a ``CANCEL_ORDER`` plan; ``plan()`` itself stays free of database access.
+
+	A ``CLOSE_REMAINDER`` plan for a fully returned order (the Returned flag) is held while
+	``order_return_refund.settle_returned_order`` may not close it yet (a refund draft waits, a refund is owed by hand):
+	closing it here would skip the bookings of the part not refunded. Settle closes it once that is resolved.
 	"""
+	if reconciliation_plan["outcome"] == CLOSE_REMAINDER:
+		from marketplace_integrations.services import order_return_refund
+
+		if order_return_refund.close_held_by_settle(sales_order_name):
+			return _attention(
+				_(
+					"The marketplace cancelled this returned order, but a refund or return of it still waits in "
+					"ERPNext. The Sales Order is closed when that is done."
+				),
+				reconciliation_plan["changes"],
+				reasons.DRAFT_DOCUMENTS_BLOCK_CANCEL,
+			)
+		return reconciliation_plan
 	if reconciliation_plan["outcome"] != CANCEL_ORDER:
 		return reconciliation_plan
 	drafts = _draft_documents(sales_order_name)

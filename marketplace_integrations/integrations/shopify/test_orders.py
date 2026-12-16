@@ -301,6 +301,39 @@ class IntegrationTestShopifyOrderCancel(IntegrationTestCase):
 		self.assertEqual(execute.call_count, orders.ORDER_CANCEL_JOB_POLL_ATTEMPTS)
 
 
+class IntegrationTestShopifyRefundRecord(IntegrationTestCase):
+	"""``record_refund`` (#572, #573): record only, no money, idempotent on the Payment Entry name."""
+
+	def setUp(self):
+		self.account = make_shopify_account(f"Refund Record {frappe.generate_hash(length=8)}")
+		self.order_gid = _order_gid(frappe.generate_hash(length=8))
+
+	def test_it_sends_no_transactions_no_notification_and_the_key_as_a_string_literal(self):
+		response = {"refundCreate": {"refund": {"id": "gid://shopify/Refund/9"}, "userErrors": []}}
+		with patch(EXECUTE_TARGET, return_value=response) as execute:
+			result = orders.record_refund(self.account.name, self.order_gid, 'ACC-PAY-"1"', "a note")
+
+		query, variables = execute.call_args.args[:2]
+		self.assertIn('refundCreate(input: $input) @idempotent(key: "ACC-PAY-\\"1\\"")', query)
+		self.assertIn("refund { id }", query)
+		self.assertIn("userErrors { field message }", query)
+		self.assertEqual(
+			variables,
+			{"input": {"orderId": self.order_gid, "note": "a note", "notify": False, "transactions": []}},
+		)
+		self.assertEqual(result, {"refund_id": "gid://shopify/Refund/9"})
+
+	def test_it_rejects_user_errors_and_a_missing_refund(self):
+		for response in (
+			{"refundCreate": {"refund": None, "userErrors": [{"message": "denied"}]}},
+			{"refundCreate": {"refund": None, "userErrors": []}},
+			{"refundCreate": None},
+		):
+			with self.subTest(response=response), patch(EXECUTE_TARGET, return_value=response):
+				with self.assertRaises(frappe.ValidationError):
+					orders.record_refund(self.account.name, self.order_gid, "ACC-PAY-1", "a note")
+
+
 class IntegrationTestImportOrderStaleGuard(IntegrationTestCase):
 	def setUp(self):
 		self.account = make_shopify_account(f"Order Stale {frappe.generate_hash(length=8)}")

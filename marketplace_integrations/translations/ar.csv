@@ -2443,3 +2443,27 @@ The customer was refunded for the returned goods. Nothing to collect.,رُدّ �
 "The payments of Sales Order {0} changed after this refund was drafted, or the refund is more than the customer paid. Delete this draft or change its amount.",تغيّرت دفعات أمر البيع {0} بعد إعداد مسودة هذا الاسترداد، أو أن الاسترداد أكبر من المدفوع. احذف هذه المسودة أو غيّر مبلغها.
 The returned goods this refund pays back.,البضاعة المرتجعة التي يردّ هذا الاسترداد ثمنها.
 "What happens to the part of a customer's payment that is not refunded when a returned order is closed (for example the price of damaged goods). Leave as customer credit does nothing: the rest stays as an unallocated payment and shows in Needs Attention as Payment Excess. Income and Receivable from carrier book it with one Journal Entry to the account below.",ما يحدث للجزء غير المسترد من دفعة العميل عند إغلاق طلب مرتجع (مثل ثمن البضاعة التالفة). ترك المبلغ رصيدا للعميل لا يفعل شيئا: يبقى الباقي دفعة غير مخصصة ويظهر في تحتاج انتباها كزيادة في الدفع. الإيرادات والمستحق من شركة الشحن يسجلانه بقيد يومية واحد في الحساب أدناه.
+Refund of {0} {1} paid from ERPNext (Payment Entry {2}). No money moved on Shopify.,استرداد {0} {1} مدفوع من ERPNext (قيد الدفع {2}). لم تنتقل أي أموال على Shopify.
+Shopify was not told about refund {0}: {1},لم يُبلَّغ Shopify بالاسترداد {0}: {1}
+"Shopify did not cancel this returned order, so it still needs handling on Shopify: {0}","لم يلغِ Shopify هذا الطلب المرتجع، لذا ما زال يحتاج إلى معالجة على Shopify: {0}"
+Shopify was not told about refund {0} of order {1}: {2},لم يُبلَّغ Shopify بالاسترداد {0} للطلب {1}: {2}
+Shopify did not cancel the returned order {0}: {1},لم يلغِ Shopify الطلب المرتجع {0}: {1}
+Shopify Return Update,تحديث Shopify للمرتجع
+Shopify did not return a refund result.,لم يُرجع Shopify نتيجة الاسترداد.
+Shopify rejected the refund.,رفض Shopify الاسترداد.
+Shopify returned no refund.,لم يُرجع Shopify أي استرداد.
+An idempotency key is required.,مفتاح منع التكرار مطلوب.
+Payment Entry {0} is not a submitted refund.,قيد الدفع {0} ليس استردادا معتمدا.
+Payment Entry {0} has no amount to record.,قيد الدفع {0} لا يحمل مبلغا للتسجيل.
+Refund Recorded On Shopify,الاسترداد المسجل على Shopify
+When this refund was recorded on the Shopify order (no money moves on Shopify). Set once.,وقت تسجيل هذا الاسترداد على طلب Shopify (لا تنتقل أي أموال على Shopify). يُسجل مرة واحدة.
+it is fulfilled on Shopify,لأنه مُنفَّذ على Shopify
+it is already billed,لأنه مفوتر بالفعل
+"This order was closed in ERPNext, but Shopify was not asked to cancel it because {0}. Cancel it on Shopify yourself or leave it as it is.","أُغلق هذا الطلب في ERPNext، لكن لم يُطلب من Shopify إلغاؤه {0}. ألغِه على Shopify بنفسك أو اتركه كما هو."
+Shopify has not confirmed the cancellation yet. It is listed in Needs Attention until Shopify reports the order cancelled.,لم يؤكد Shopify الإلغاء بعد. يظل الطلب في تحتاج انتباها حتى يبلغ Shopify بإلغائه.
+Payment Entry {0} is not a submitted refund of returned goods.,قيد الدفع {0} ليس استردادا معتمدا لبضاعة مرتجعة.
+Refund {0} is already recorded on Shopify.,الاسترداد {0} مسجل بالفعل على Shopify.
+Payment Entry {0} does not belong to a Shopify order.,قيد الدفع {0} لا يخص طلب Shopify.
+Queueing the refund record for Shopify...,جارٍ وضع تسجيل الاسترداد لـ Shopify في الطابور...
+The refund record for Shopify was queued. Refresh in a moment.,تم وضع تسجيل الاسترداد لـ Shopify في الطابور. حدّث الصفحة بعد لحظة.
+"The marketplace cancelled this returned order, but a refund or return of it still waits in ERPNext. The Sales Order is closed when that is done.","ألغى المتجر هذا الطلب المرتجع، لكن استردادًا أو مرتجعًا له ما زال ينتظر في ERPNext. يُغلق أمر البيع عند الانتهاء منه."
